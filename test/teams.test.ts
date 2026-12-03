@@ -11,7 +11,6 @@ import {
     pickAgent,
     splitMessage,
     threadRootId,
-    trimBuffer,
 } from "../src/lib/teams.js";
 
 const bot = { id: "28:app-id", name: "Kim" };
@@ -83,19 +82,13 @@ test("pickAgent matches number, key, short name and title", () => {
     assert.equal(pickAgent(options, "nobody"), undefined);
 });
 
-test("trimBuffer keeps the newest messages within both limits", () => {
-    const messages = Array.from({ length: 10 }, (_, i) => ({ from: "A", text: `m${i}`, at: "" }));
-    assert.deepEqual(trimBuffer(messages, 3, 10_000).map((m) => m.text), ["m7", "m8", "m9"]);
-    assert.deepEqual(trimBuffer(messages, 10, 16).map((m) => m.text), ["m8", "m9"]);
-});
-
 test("composePrompt names senders outside 1:1 chats and puts context first", () => {
     assert.equal(composePrompt("personal", "An", "xin chào", []), "xin chào");
     assert.equal(composePrompt("groupChat", "An", "xin chào", []), "An: xin chào");
-    const prompt = composePrompt("channel", "An", "tóm tắt", [{ from: "Bình", text: "số liệu Q3", at: "" }]);
+    const prompt = composePrompt("channel", "An", "tóm tắt", [{ from: "Bình", text: "số liệu Q3", files: ["q3.xlsx"] }]);
     assert.equal(
         prompt,
-        "[Earlier messages in this conversation, not addressed to you]\nBình: số liệu Q3\n\n[Message to you]\nAn: tóm tắt",
+        "[Earlier messages in this conversation, not addressed to you]\nBình: số liệu Q3 [files: q3.xlsx]\n\n[Message to you]\nAn: tóm tắt",
     );
 });
 

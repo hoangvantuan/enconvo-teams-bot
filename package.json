@@ -1,7 +1,7 @@
 {
   "$schema": "https://enconvo.com/schemas/extension.json",
   "name": "teams_bot",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "title": "Microsoft Teams Bot",
   "description": "Chat with Enconvo agents from Microsoft Teams: 1:1 chats, group chats and channel threads.",
   "author": "hoangvantuan",
@@ -68,11 +68,18 @@
           "default": true
         },
         {
-          "name": "context_messages",
+          "name": "message_retention_days",
           "type": "number",
-          "title": "Context messages",
-          "description": "How many earlier messages that didn't mention the bot to give the agent as context (needs RSC permissions; 0 turns it off).",
-          "default": 20
+          "title": "Keep messages (days)",
+          "description": "How long the archive keeps Teams messages, for context and search. 0 keeps them for good.",
+          "default": 0
+        },
+        {
+          "name": "file_retention_days",
+          "type": "number",
+          "title": "Keep files (days)",
+          "description": "How long downloaded files and images are kept on this computer; their names and links stay. 0 keeps them for good.",
+          "default": 90
         },
         {
           "name": "session_idle_hours",

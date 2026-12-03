@@ -1,17 +1,11 @@
 import { randomUUID } from "crypto";
 import http from "http";
-import {
-    bufferMessage,
-    chooseAgent,
-    getConversation,
-    listAgents,
-    resetSession,
-    runTurn,
-    takeBuffer,
-} from "./agent.js";
+import { chooseAgent, getConversation, listAgents, resetSession, runTurn } from "./agent.js";
+import { getStore, recordChange, recordIncoming, recordReply, startArchiveWorker, stopArchiveWorker } from "./archive.js";
 import { AuthError, verifyBotFrameworkToken } from "./auth.js";
 import { type BotConfig, loadConfig, log, missingSettings } from "./config.js";
-import { type ConversationRef, type Credentials, getBotToken, sendText, sendTyping } from "./connector.js";
+import { checkMessageAccess, type ConversationRef, type Credentials, getBotToken, sendText, sendTyping } from "./connector.js";
+import type { ConversationInfo } from "./store.js";
 import {
     type Activity,
     type BotCommand,
@@ -35,6 +29,12 @@ import { getTunnelStatus, startTunnel, stopTunnel, type TunnelStatus } from "./t
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const TYPING_INTERVAL_MS = 3000;
+/** How much unseen conversation the agent gets with a mention; older messages it searches for. */
+const CONTEXT_MAX_CHARS = 8000;
+const CONTEXT_MAX_FILES = 10;
+/** What the agent reads when someone @mentions the bot without writing anything else. */
+const MENTION_ONLY =
+    "(@mentioned you without writing anything else. If the earlier messages ask for something, do it; otherwise greet them briefly.)";
 
 export interface BotStatus {
     running: boolean;
@@ -136,11 +136,27 @@ async function agentTitle(agent: string): Promise<string> {
     return options.find((o) => o.value === agent)?.title ?? agent;
 }
 
+/** One /status line saying whether Teams lets the bot read messages that don't @mention it here. */
+async function describeMessageAccess(credentials: Credentials, info: ConversationInfo): Promise<string | undefined> {
+    let target: Parameters<typeof checkMessageAccess>[1];
+    if (info.kind === "groupChat" && info.chatId) target = { kind: "groupChat", chatId: info.chatId };
+    else if (info.kind === "channel" && info.chatId && info.teamGroupId) {
+        target = { kind: "channel", teamGroupId: info.teamGroupId, channelId: info.chatId };
+    } else return undefined;
+    const result = await checkMessageAccess(credentials, target);
+    if (result.granted) return "**Đọc mọi tin:** có (đã được cấp quyền RSC ở đây)";
+    if (result.granted === false) {
+        return `**Đọc mọi tin:** không — nơi này chưa cấp quyền RSC (${result.detail}). Gỡ bot rồi thêm lại và đồng ý quyền; nếu vẫn vậy, nhờ quản trị viên bật quyền app cho ${info.kind === "groupChat" ? "group chat" : "team"}.`;
+    }
+    return `**Đọc mọi tin:** chưa kiểm tra được (${result.detail})`;
+}
+
 async function runCommand(
     command: BotCommand,
     config: BotConfig,
     key: string,
     kind: ConversationKind,
+    checkAccess?: () => Promise<string | undefined>,
 ): Promise<string> {
     const conversation = getConversation(key);
     const current = effectiveAgent(config, conversation.chosenAgent);
@@ -157,7 +173,10 @@ async function runCommand(
                 `**Cuộc trò chuyện:** ${conversation.sessionId ? `đang tiếp tục (lần cuối ${conversation.lastActiveAt ?? "?"})` : "chưa bắt đầu"}`,
             ];
             if (config.sessionIdleHours) lines.push(`**Tự bắt đầu lại:** sau ${config.sessionIdleHours} giờ không dùng`);
-            if (conversation.buffer?.length) lines.push(`**Ngữ cảnh chờ:** ${conversation.buffer.length} tin`);
+            const store = getStore();
+            lines.push(`**Tin đã lưu:** ${store.countMessages(key)} tin ở đây, ${store.countMessages()} tin tất cả`);
+            const access = await checkAccess?.();
+            if (access) lines.push(access);
             return lines.join("\n\n");
         }
         case "agents": {
@@ -184,6 +203,7 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
     const ref: ConversationRef = { serviceUrl: activity.serviceUrl!, conversationId: key, replyToId: activity.id };
     const userId = (activity.from?.aadObjectId || activity.from?.id || "").toLowerCase();
     const userName = activity.from?.name || "Teams user";
+    const botName = activity.recipient?.name || "Bot";
 
     const tenant = activity.conversation?.tenantId || activity.channelData?.tenant?.id;
     if (config.tenantId && tenant && tenant.toLowerCase() !== config.tenantId.toLowerCase()) {
@@ -191,37 +211,38 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
         return;
     }
 
+    // Every message is archived, whether or not the bot answers it.
+    const { id: messageId, info, files } = await recordIncoming(credentials, activity);
+    const reply = async (text: string) => {
+        const ids = await sendText(credentials, ref, text);
+        recordReply(info, ids, botName, text);
+    };
+
     const text = cleanText(activity);
     const addressed = kind === "personal" || !config.requireMention || mentionsBot(activity);
-    if (!addressed) {
-        // Teams only sends these when the app has RSC permissions to read every message.
-        if (text) bufferMessage(key, { from: userName, text, at: new Date().toISOString() }, config.contextMessages);
-        return;
-    }
+    if (!addressed) return;
 
     if (!config.allowedUsers.includes(userId)) {
         log("WARN", `Refused a message from ${userName} (${userId}) in a ${kind}: not in Allowed users`);
         if (kind === "personal") {
-            await sendText(
-                credentials,
-                ref,
-                `Bot này chưa cho phép bạn dùng. Gửi mã sau cho chủ bot để được thêm vào **Allowed users**:\n\n\`${userId}\``,
-            );
+            await reply(`Bot này chưa cho phép bạn dùng. Gửi mã sau cho chủ bot để được thêm vào **Allowed users**:\n\n\`${userId}\``);
         }
         return;
     }
-    if (!text) return;
+    if (!text && !files.length && kind === "personal") return;
+    // A bare @mention in a group or channel asks the bot to act on the messages before it.
+    const said = text || (files.length ? "(sent the attached files)" : MENTION_ONLY);
 
     const command = parseCommand(text);
     if (command) {
-        let reply: string;
+        let answer: string;
         try {
-            reply = await runCommand(command, config, key, kind);
+            answer = await runCommand(command, config, key, kind, () => describeMessageAccess(credentials, info));
         } catch (error) {
             recordError(`Command /${command.name} failed`, error);
-            reply = `⚠️ Lệnh lỗi: ${error instanceof Error ? error.message : String(error)}`;
+            answer = `⚠️ Lệnh lỗi: ${error instanceof Error ? error.message : String(error)}`;
         }
-        await sendText(credentials, ref, reply);
+        await reply(answer);
         return;
     }
 
@@ -234,26 +255,44 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
     };
     void keepTyping();
 
-    let reply: string;
+    let answer: string;
     try {
-        const agent = effectiveAgent(config, getConversation(key).chosenAgent);
-        const context = config.contextMessages > 0 ? takeBuffer(key) : [];
-        reply = await runTurn({
+        const conversation = getConversation(key);
+        const agent = effectiveAgent(config, conversation.chosenAgent);
+        // 1:1 chats have one speaker, so there is nothing unseen to add.
+        const context =
+            kind === "personal" ? [] : getStore().contextSince(key, conversation.contextFromId, messageId, CONTEXT_MAX_CHARS);
+        const filePaths = [...context.flatMap((m) => m.files ?? []), ...files]
+            .map((f) => f.path)
+            .filter((p): p is string => Boolean(p))
+            .slice(-CONTEXT_MAX_FILES);
+        const link = getStore().getMessages([messageId])[0]?.link;
+        const prompt = composePrompt(
+            kind,
+            userName,
+            [said, files.length ? `[files: ${files.map((f) => f.name).join(", ")}]` : "", link ? `(Teams link: ${link})` : ""]
+                .filter(Boolean)
+                .join(" "),
+            context.map((m) => ({ from: m.senderName, text: m.text, files: m.files?.map((f) => f.name) })),
+        );
+        answer = await runTurn({
             key,
             agent,
-            prompt: composePrompt(kind, userName, text, context),
-            text,
-            title: `Teams · ${activity.conversation?.name || userName}`,
+            prompt,
+            text: said,
+            title: `Teams · ${info.name || activity.conversation?.name || userName}`,
             instructions: conversationInstructions(activity, userName),
             idleHours: config.sessionIdleHours,
+            files: filePaths,
+            messageId,
         });
     } catch (error) {
         recordError("Agent turn failed", error);
-        reply = `⚠️ Không gọi được agent trong Enconvo: ${error instanceof Error ? error.message : String(error)}`;
+        answer = `⚠️ Không gọi được agent trong Enconvo: ${error instanceof Error ? error.message : String(error)}`;
     } finally {
         typing = false;
     }
-    await sendText(credentials, ref, reply);
+    await reply(answer);
     state.status.messagesHandled += 1;
 }
 
@@ -307,12 +346,22 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse): P
     res.writeHead(200).end();
     state.status.lastActivityAt = new Date().toISOString();
 
-    if (activity.type !== "message" || !activity.serviceUrl || !activity.conversation?.id) return;
-    enqueue(activity.conversation.id, () => handleMessage(config, activity));
+    if (!activity.serviceUrl || !activity.conversation?.id) return;
+    if (activity.type === "message") {
+        enqueue(activity.conversation.id, () => handleMessage(config, activity));
+    } else if (activity.type === "messageUpdate" || activity.type === "messageDelete") {
+        enqueue(activity.conversation.id, async () => {
+            const applied = recordChange(activity);
+            log("INFO", `${activity.type} (${activity.channelData?.eventType ?? "?"}) for message ${activity.id}: ${applied ? "applied" : "not in the archive"}`);
+        });
+    } else {
+        log("INFO", `Ignored a ${activity.type} activity`);
+    }
 }
 
 export async function stopBot(): Promise<void> {
     stopTunnel();
+    stopArchiveWorker();
     const server = state.server;
     state.server = undefined;
     state.status.running = false;
@@ -365,6 +414,7 @@ export async function startBot(): Promise<BotStatus> {
         lastError: undefined,
     };
     if (config.tunnelHost) startTunnel(config.tunnelHost, config.tunnelRemotePort, config.port);
+    startArchiveWorker({ messageDays: config.messageRetentionDays, fileDays: config.fileRetentionDays });
     log("INFO", `Teams bot listening on ${config.host}:${config.port}, default agent ${config.boundAgent}`);
     if (!config.allowedUsers.length) {
         log("WARN", "Allowed users is empty: the bot will refuse every message");

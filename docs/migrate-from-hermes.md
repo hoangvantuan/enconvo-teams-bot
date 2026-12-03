@@ -20,6 +20,7 @@ Dùng khi bot Teams đang chạy qua gateway của Hermes Agent (`platforms.team
 4. Khởi động lại gateway: `systemctl --user restart hermes-gateway`. Kiểm tra cổng đã trống: `ss -ltnp | grep 3978` không in ra gì.
 5. Đặt **Port** của plugin về `3978`, rồi chạy lại **Start Teams Bot**.
 6. Nhắn thử bot trong Teams.
+7. Không bắt buộc, nên làm: cập nhật gói ứng dụng Teams để bot đọc được mọi tin trong group chat. Gói cũ của Hermes có thể chỉ có quyền đọc channel. Tạo gói mới với **cùng App ID** và `--app-version` cao hơn bản đang cài, tải lên dạng **Update**, rồi gỡ và thêm lại bot trong từng group chat ([azure-setup.md §5](azure-setup.md#5-cài-bot-vào-teams)).
 
 Tunnel hoặc proxy đang trỏ tới `localhost:3978` vẫn giữ nguyên, và messaging endpoint trên Azure không đổi.
 

@@ -23,7 +23,8 @@ Teams ──HTTPS──▶ Địa chỉ công khai (Cloudflare Tunnel, reverse p
   - Channel: một chat cho mỗi thread.
 
   Chi tiết ở [docs/conversations.md](docs/conversations.md).
-- **@mention trong nhóm:** mặc định bot chỉ trả lời khi được @mention. Nếu ứng dụng Teams có quyền RSC, các tin không @mention được giữ lại làm ngữ cảnh cho lần @mention sau.
+- **@mention trong nhóm:** mặc định bot chỉ trả lời khi được @mention. Nếu ứng dụng Teams có quyền RSC, agent nhận kèm các tin không @mention nó chưa thấy làm ngữ cảnh.
+- **Lưu mọi tin và tìm lại được:** mọi tin trong các chat có bot (kể cả tin không @mention, tin bot trả lời, file) được lưu vào SQLite. Agent tìm lại bằng từ khóa (có dấu hay không dấu) và theo nghĩa (embedding của Enconvo). Tin xóa trên Teams cũng bị xóa khỏi kho. Chi tiết ở [docs/conversations.md](docs/conversations.md#kho-tin-và-tìm-kiếm).
 - **Hỏi đáp với agent:** khi agent hỏi lại, bot đưa câu hỏi vào Teams. Người dùng trả lời bằng số thứ tự hoặc bằng lời.
 - **An toàn:**
   - Kiểm tra chữ ký Microsoft trên mọi yêu cầu, từ chối yêu cầu giả.
@@ -68,7 +69,8 @@ Dừng bot: chạy **Stop Teams Bot**.
 | Allowed agents | (tất cả) | Các agent được phép chọn bằng `/agent`. |
 | Allowed users | (trống = từ chối tất cả) | Object ID của người được dùng bot, ngăn cách bằng dấu phẩy. |
 | Require @mention in groups and channels | Bật | Trong nhóm và channel, chỉ trả lời tin có @mention bot. |
-| Context messages | 20 | Số tin không @mention được giữ làm ngữ cảnh (cần quyền RSC; đặt 0 để tắt). |
+| Keep messages (days) | 0 | Số ngày giữ tin trong kho. 0 = giữ mãi. |
+| Keep files (days) | 90 | Số ngày giữ file đã tải về; sau đó chỉ còn tên và link. 0 = giữ mãi. |
 | New chat after idle hours | 0 | Sau bao nhiêu giờ không dùng thì tự bắt đầu chat mới. 0 = không bao giờ. |
 | Public URL | — | Địa chỉ HTTPS công khai của bot, dùng để tự kiểm tra và hiện messaging endpoint. |
 | Listen address / Port | `127.0.0.1` / `3978` | Nơi plugin lắng nghe trên máy. |

@@ -27,8 +27,10 @@ export interface BotConfig {
     allowedAgents: string[];
     /** In group chats and channels, answer only when the bot is @mentioned. */
     requireMention: boolean;
-    /** How many earlier unmentioned messages to give the agent as context. */
-    contextMessages: number;
+    /** Days to keep archived messages; 0 keeps them for good. */
+    messageRetentionDays: number;
+    /** Days to keep downloaded files; 0 keeps them for good. */
+    fileRetentionDays: number;
     /** Start a new agent chat after this many idle hours; 0 never does. */
     sessionIdleHours: number;
 }
@@ -50,7 +52,10 @@ export async function loadConfig(): Promise<BotConfig> {
     })) as Record<string, unknown>;
     const port = Number(raw.port);
     const remotePort = Number(raw.tunnel_remote_port);
-    const contextMessages = Number(raw.context_messages ?? 20);
+    const days = (value: unknown, fallback: number) => {
+        const n = Number(value ?? fallback);
+        return Number.isFinite(n) && n > 0 ? Math.round(n) : n === 0 ? 0 : fallback;
+    };
     const idleHours = Number(raw.session_idle_hours ?? 0);
     return {
         enabled: raw.enabled === true || raw.enabled === "true",
@@ -69,7 +74,8 @@ export async function loadConfig(): Promise<BotConfig> {
         publicUrl: str(raw.public_url).replace(/\/+$/, "").replace(/\/api\/messages$/, ""),
         allowedAgents: list(raw.allowed_agents),
         requireMention: raw.require_mention !== false && raw.require_mention !== "false",
-        contextMessages: Number.isFinite(contextMessages) ? Math.min(Math.max(Math.round(contextMessages), 0), 100) : 20,
+        messageRetentionDays: days(raw.message_retention_days, 0),
+        fileRetentionDays: days(raw.file_retention_days, 90),
         sessionIdleHours: Number.isFinite(idleHours) && idleHours > 0 ? idleHours : 0,
     };
 }

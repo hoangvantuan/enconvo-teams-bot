@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.1.1 — 2026-12-04
+
+- `/status` trong group chat và channel có thêm dòng **Đọc mọi tin**: bot dùng Microsoft Graph thử đọc tin ở đó bằng tài khoản của nó, để biết quyền RSC đã thực sự được cấp chưa.
+
+## 1.1.0 — 2026-12-04
+
+- **Kho tin SQLite** (`teams.db`, dùng `node:sqlite` có sẵn trong Enconvo): lưu mọi tin bot nhận được (kể cả không @mention), tin bot trả lời, file, và liên kết cuộc trò chuyện với chat agent. `conversations.json` của 1.0 được chuyển sang tự động.
+- **Ngữ cảnh:** khi được @mention trong nhóm hoặc channel, agent nhận các tin nó chưa thấy từ lần trả lời trước (tối đa khoảng 8.000 ký tự). Bỏ setting *Context messages* và bộ đệm 20 tin.
+- **Tìm kiếm:** route `teams_bot/history` tìm theo từ khóa (FTS5, có dấu hay không dấu, `đ` = `d`, một phần của từ) và theo nghĩa (embedding của Enconvo, chạy nền), gộp xếp hạng chung; lọc theo nơi chat, người gửi, ngày; `around_id` xem tin xung quanh. Route `teams_bot/conversations`. Skill `teams_bot` hướng dẫn agent dùng kho.
+- **Sửa và xóa trên Teams:** tin sửa được cập nhật; tin xóa bị xóa nội dung, dữ liệu gốc và file khỏi kho.
+- **File:** tải file trong chat 1-1 và ảnh dán vào tin (tối đa 50 MB), đưa cho agent đọc qua `context_files`; file trong nhóm và channel (SharePoint) chỉ lưu tên và link. Gói ứng dụng Teams bật `supportsFiles`.
+- **Gói ứng dụng Teams** lên manifest 1.31 và khai báo `supportsChannelFeatures: tier1`, vì Teams báo lỗi khi tải lên gói thiếu cờ này. Bot dùng được cả trong channel riêng tư và channel chia sẻ khi được thêm vào đó. Icon viền mẫu đổi thành hình trắng trên nền trong suốt, vì Developer Portal từ chối icon cũ.
+- **Thời hạn lưu:** setting *Keep messages (days)* (mặc định giữ mãi) và *Keep files (days)* (mặc định 90).
+- `/status` cho biết số tin đã lưu. Tên team và channel được tra qua Bot Connector khi Teams không gửi kèm.
+
+## 1.0.1 — 2026-12-04
+
+- Trong group chat và channel, tin chỉ có @mention bot (không viết gì thêm) giờ được trả lời: agent xử lý các tin ngữ cảnh trước đó, hoặc chào lại. Trước đây bot im lặng.
+
 ## 1.0.0 — 2026-12-03
 
 - Bot Teams cho Enconvo: nhận tin qua `POST /api/messages`, kiểm tra JWT của Bot Framework và Entra ID, trả lời qua Bot Connector API.
