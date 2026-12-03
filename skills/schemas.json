@@ -1,0 +1,47 @@
+[
+  {
+    "name": "teams_bot",
+    "title": "Start Teams Bot",
+    "description": "Start or restart the Microsoft Teams bot that forwards Teams messages to an Enconvo agent.",
+    "routePath": "teams_bot/teams_bot"
+  },
+  {
+    "name": "stop_teams_bot",
+    "title": "Stop Teams Bot",
+    "description": "Stop the Microsoft Teams bot and keep it off when Enconvo restarts.",
+    "routePath": "teams_bot/stop_teams_bot"
+  },
+  {
+    "name": "start",
+    "title": "start",
+    "description": "Starts the Microsoft Teams bot with the saved settings (or restarts it after a settings change) and keeps it on across Enconvo restarts. Answers the bot's status.",
+    "routePath": "teams_bot/start",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    }
+  },
+  {
+    "name": "status",
+    "title": "status",
+    "description": "Whether the Microsoft Teams bot is running, where it listens, its last error, and, when Public URL is set, whether that address reaches this bot and which messaging endpoint to set on the Azure Bot.",
+    "routePath": "teams_bot/status",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    }
+  },
+  {
+    "name": "stop",
+    "title": "stop",
+    "description": "Stops the Microsoft Teams bot and keeps it off across Enconvo restarts. Answers the bot's status.",
+    "routePath": "teams_bot/stop",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    }
+  }
+]

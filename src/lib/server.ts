@@ -1,0 +1,373 @@
+import { randomUUID } from "crypto";
+import http from "http";
+import {
+    bufferMessage,
+    chooseAgent,
+    getConversation,
+    listAgents,
+    resetSession,
+    runTurn,
+    takeBuffer,
+} from "./agent.js";
+import { AuthError, verifyBotFrameworkToken } from "./auth.js";
+import { type BotConfig, loadConfig, log, missingSettings } from "./config.js";
+import { type ConversationRef, type Credentials, getBotToken, sendText, sendTyping } from "./connector.js";
+import {
+    type Activity,
+    type BotCommand,
+    type ConversationKind,
+    cleanText,
+    composePrompt,
+    conversationInstructions,
+    conversationKey,
+    conversationKind,
+    mentionsBot,
+    parseCommand,
+    pickAgent,
+} from "./teams.js";
+import { getTunnelStatus, startTunnel, stopTunnel, type TunnelStatus } from "./tunnel.js";
+
+/**
+ * The HTTP listener Teams posts activities to (`POST /api/messages`).
+ * It lives in Enconvo's Local API server process, so it is kept on globalThis
+ * and survives between route calls.
+ */
+
+const MAX_BODY_BYTES = 1024 * 1024;
+const TYPING_INTERVAL_MS = 3000;
+
+export interface BotStatus {
+    running: boolean;
+    listening?: string;
+    /** Random per start; GET /healthz answers it, so a status check can tell this bot from another one. */
+    instanceId?: string;
+    startedAt?: string;
+    lastActivityAt?: string;
+    lastError?: string;
+    messagesHandled: number;
+    tunnel?: TunnelStatus;
+}
+
+interface BotState {
+    server?: http.Server;
+    config?: BotConfig;
+    status: BotStatus;
+    /** One queue per conversation so turns run in order. */
+    queues: Map<string, Promise<void>>;
+    /** Replaces the Teams connector in tests. */
+    transport?: Transport;
+}
+
+export interface Transport {
+    sendText: typeof sendText;
+    sendTyping: typeof sendTyping;
+}
+
+/** Routes outgoing Teams messages elsewhere (tests); undefined restores the real connector. */
+export function setTransport(transport: Transport | undefined): void {
+    state.transport = transport;
+}
+
+const GLOBAL_KEY = "__enconvo_teams_bot__";
+const state: BotState = ((globalThis as Record<string, unknown>)[GLOBAL_KEY] as BotState | undefined) ?? {
+    status: { running: false, messagesHandled: 0 },
+    queues: new Map(),
+};
+(globalThis as Record<string, unknown>)[GLOBAL_KEY] = state;
+
+export function getStatus(): BotStatus {
+    return { ...state.status, running: Boolean(state.server?.listening), tunnel: getTunnelStatus() };
+}
+
+export function getRunningConfig(): BotConfig | undefined {
+    return state.config;
+}
+
+function credentialsOf(config: BotConfig): Credentials {
+    return { appId: config.appId, appPassword: config.appPassword, tenantId: config.tenantId };
+}
+
+function recordError(message: string, error?: unknown): void {
+    const detail = error instanceof Error ? `${message}: ${error.message}` : message;
+    state.status.lastError = `${new Date().toISOString()} ${detail}`;
+    log("ERROR", message, error);
+}
+
+function readBody(req: http.IncomingMessage): Promise<string> {
+    return new Promise((resolve, reject) => {
+        let size = 0;
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk: Buffer) => {
+            size += chunk.length;
+            if (size > MAX_BODY_BYTES) {
+                reject(new Error("request body too large"));
+                req.destroy();
+                return;
+            }
+            chunks.push(chunk);
+        });
+        req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+        req.on("error", reject);
+    });
+}
+
+const HELP_TEXT = [
+    "**Lệnh của bot**",
+    "- `/new` — bắt đầu cuộc trò chuyện mới với agent",
+    "- `/agents` — xem các agent có thể dùng",
+    "- `/agent <số hoặc tên>` — chuyển agent cho cuộc trò chuyện này",
+    "- `/status` — agent đang dùng và trạng thái cuộc trò chuyện",
+    "- `/help` — xem lại danh sách này",
+].join("\n");
+
+const KIND_LABEL: Record<ConversationKind, string> = {
+    personal: "chat 1-1",
+    groupChat: "group chat",
+    channel: "thread trong channel",
+};
+
+function effectiveAgent(config: BotConfig, chosen: string | undefined): string {
+    if (chosen && (!config.allowedAgents.length || config.allowedAgents.includes(chosen))) return chosen;
+    return config.boundAgent;
+}
+
+async function agentTitle(agent: string): Promise<string> {
+    const options = await listAgents([]).catch(() => []);
+    return options.find((o) => o.value === agent)?.title ?? agent;
+}
+
+async function runCommand(
+    command: BotCommand,
+    config: BotConfig,
+    key: string,
+    kind: ConversationKind,
+): Promise<string> {
+    const conversation = getConversation(key);
+    const current = effectiveAgent(config, conversation.chosenAgent);
+    switch (command.name) {
+        case "help":
+            return HELP_TEXT;
+        case "new":
+            resetSession(key);
+            return "🆕 Đã bắt đầu cuộc trò chuyện mới.";
+        case "status": {
+            const lines = [
+                `**Agent:** ${await agentTitle(current)}${conversation.chosenAgent ? "" : " (mặc định)"}`,
+                `**Nơi chat:** ${KIND_LABEL[kind]}`,
+                `**Cuộc trò chuyện:** ${conversation.sessionId ? `đang tiếp tục (lần cuối ${conversation.lastActiveAt ?? "?"})` : "chưa bắt đầu"}`,
+            ];
+            if (config.sessionIdleHours) lines.push(`**Tự bắt đầu lại:** sau ${config.sessionIdleHours} giờ không dùng`);
+            if (conversation.buffer?.length) lines.push(`**Ngữ cảnh chờ:** ${conversation.buffer.length} tin`);
+            return lines.join("\n\n");
+        }
+        case "agents": {
+            const options = await listAgents(config.allowedAgents);
+            if (!options.length) return "Không có agent nào được phép dùng.";
+            const lines = options.map((o, i) => `${i + 1}. ${o.title}${o.value === current ? " ✅" : ""} — \`${o.value}\``);
+            return `**Agent có thể dùng**\n\n${lines.join("\n")}\n\nChuyển agent: \`/agent <số hoặc tên>\``;
+        }
+        case "agent": {
+            const options = await listAgents(config.allowedAgents);
+            const picked = pickAgent(options, command.arg);
+            if (!picked) return `Không tìm thấy agent "${command.arg}". Gõ \`/agents\` để xem danh sách.`;
+            chooseAgent(key, picked.value === config.boundAgent ? undefined : picked.value);
+            return `🔀 Đã chuyển sang **${picked.title}**. Tin tiếp theo bắt đầu cuộc trò chuyện mới với agent này.`;
+        }
+    }
+}
+
+export async function handleMessage(config: BotConfig, activity: Activity): Promise<void> {
+    const credentials = credentialsOf(config);
+    const { sendText, sendTyping } = state.transport ?? defaultTransport;
+    const kind = conversationKind(activity);
+    const key = conversationKey(activity);
+    const ref: ConversationRef = { serviceUrl: activity.serviceUrl!, conversationId: key, replyToId: activity.id };
+    const userId = (activity.from?.aadObjectId || activity.from?.id || "").toLowerCase();
+    const userName = activity.from?.name || "Teams user";
+
+    const tenant = activity.conversation?.tenantId || activity.channelData?.tenant?.id;
+    if (config.tenantId && tenant && tenant.toLowerCase() !== config.tenantId.toLowerCase()) {
+        log("WARN", `Ignored a message from another tenant (${tenant})`);
+        return;
+    }
+
+    const text = cleanText(activity);
+    const addressed = kind === "personal" || !config.requireMention || mentionsBot(activity);
+    if (!addressed) {
+        // Teams only sends these when the app has RSC permissions to read every message.
+        if (text) bufferMessage(key, { from: userName, text, at: new Date().toISOString() }, config.contextMessages);
+        return;
+    }
+
+    if (!config.allowedUsers.includes(userId)) {
+        log("WARN", `Refused a message from ${userName} (${userId}) in a ${kind}: not in Allowed users`);
+        if (kind === "personal") {
+            await sendText(
+                credentials,
+                ref,
+                `Bot này chưa cho phép bạn dùng. Gửi mã sau cho chủ bot để được thêm vào **Allowed users**:\n\n\`${userId}\``,
+            );
+        }
+        return;
+    }
+    if (!text) return;
+
+    const command = parseCommand(text);
+    if (command) {
+        let reply: string;
+        try {
+            reply = await runCommand(command, config, key, kind);
+        } catch (error) {
+            recordError(`Command /${command.name} failed`, error);
+            reply = `⚠️ Lệnh lỗi: ${error instanceof Error ? error.message : String(error)}`;
+        }
+        await sendText(credentials, ref, reply);
+        return;
+    }
+
+    let typing = true;
+    const keepTyping = async () => {
+        while (typing) {
+            await sendTyping(credentials, ref).catch((error) => log("WARN", "Typing indicator failed", error));
+            await new Promise((resolve) => setTimeout(resolve, TYPING_INTERVAL_MS));
+        }
+    };
+    void keepTyping();
+
+    let reply: string;
+    try {
+        const agent = effectiveAgent(config, getConversation(key).chosenAgent);
+        const context = config.contextMessages > 0 ? takeBuffer(key) : [];
+        reply = await runTurn({
+            key,
+            agent,
+            prompt: composePrompt(kind, userName, text, context),
+            text,
+            title: `Teams · ${activity.conversation?.name || userName}`,
+            instructions: conversationInstructions(activity, userName),
+            idleHours: config.sessionIdleHours,
+        });
+    } catch (error) {
+        recordError("Agent turn failed", error);
+        reply = `⚠️ Không gọi được agent trong Enconvo: ${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+        typing = false;
+    }
+    await sendText(credentials, ref, reply);
+    state.status.messagesHandled += 1;
+}
+
+const defaultTransport: Transport = { sendText, sendTyping };
+
+function enqueue(conversationId: string, task: () => Promise<void>): void {
+    const previous = state.queues.get(conversationId) ?? Promise.resolve();
+    const next = previous
+        .then(task)
+        .catch((error) => recordError("Handling a Teams message failed", error))
+        .finally(() => {
+            if (state.queues.get(conversationId) === next) state.queues.delete(conversationId);
+        });
+    state.queues.set(conversationId, next);
+}
+
+async function onRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    if (req.method === "GET" && url.pathname === "/healthz") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, instance: state.status.instanceId }));
+        return;
+    }
+    if (req.method !== "POST" || url.pathname !== "/api/messages") {
+        res.writeHead(404).end();
+        return;
+    }
+    const config = state.config;
+    if (!config) {
+        res.writeHead(503).end();
+        return;
+    }
+
+    let activity: Activity;
+    try {
+        activity = JSON.parse(await readBody(req)) as Activity;
+    } catch {
+        res.writeHead(400).end();
+        return;
+    }
+
+    try {
+        await verifyBotFrameworkToken(req.headers.authorization, config.appId, config.tenantId, activity.serviceUrl);
+    } catch (error) {
+        log("WARN", `Rejected a request without a valid Bot Framework token from ${req.socket.remoteAddress}`, error);
+        res.writeHead(error instanceof AuthError ? 401 : 500).end();
+        return;
+    }
+
+    // Answer at once: Teams retries when the bot takes longer than about 15 seconds.
+    res.writeHead(200).end();
+    state.status.lastActivityAt = new Date().toISOString();
+
+    if (activity.type !== "message" || !activity.serviceUrl || !activity.conversation?.id) return;
+    enqueue(activity.conversation.id, () => handleMessage(config, activity));
+}
+
+export async function stopBot(): Promise<void> {
+    stopTunnel();
+    const server = state.server;
+    state.server = undefined;
+    state.status.running = false;
+    state.status.listening = undefined;
+    if (server) {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        server.closeAllConnections?.();
+        log("INFO", "Teams bot stopped");
+    }
+}
+
+/** Starts the listener with the saved settings, or restarts it. Safe to call again. */
+export async function startBot(): Promise<BotStatus> {
+    const config = await loadConfig();
+    const missing = missingSettings(config);
+    if (missing.length) throw new Error(`Fill in ${missing.join(" and ")} in the Teams Bot settings first`);
+
+    // Check the App ID and secret now, so a wrong secret shows up here, not on the first message.
+    await getBotToken(credentialsOf(config));
+
+    await stopBot();
+    state.config = config;
+    const server = http.createServer((req, res) => {
+        onRequest(req, res).catch((error) => {
+            recordError("Request failed", error);
+            if (!res.headersSent) res.writeHead(500);
+            res.end();
+        });
+    });
+    await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(config.port, config.host, () => {
+            server.off("error", reject);
+            resolve();
+        });
+    }).catch((error: NodeJS.ErrnoException) => {
+        throw new Error(
+            error.code === "EADDRINUSE"
+                ? `Port ${config.port} is already in use on this computer; pick another Port in the settings`
+                : `Could not listen on ${config.host}:${config.port}: ${error.message}`,
+        );
+    });
+    state.server = server;
+    state.status = {
+        ...state.status,
+        running: true,
+        listening: `http://${config.host}:${config.port}/api/messages`,
+        instanceId: randomUUID(),
+        startedAt: new Date().toISOString(),
+        lastError: undefined,
+    };
+    if (config.tunnelHost) startTunnel(config.tunnelHost, config.tunnelRemotePort, config.port);
+    log("INFO", `Teams bot listening on ${config.host}:${config.port}, default agent ${config.boundAgent}`);
+    if (!config.allowedUsers.length) {
+        log("WARN", "Allowed users is empty: the bot will refuse every message");
+    }
+    return getStatus();
+}

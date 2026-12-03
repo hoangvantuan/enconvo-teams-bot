@@ -1,0 +1,94 @@
+import { CommandManageUtils } from "@enconvo/api";
+import fs from "fs";
+import os from "os";
+import path from "path";
+
+/** The command that holds the bot's settings. */
+export const SETTINGS_COMMAND_KEY = "teams_bot|teams_bot";
+
+export const DATA_DIR = path.join(os.homedir(), ".config", "enconvo", "teams_bot");
+export const LOG_FILE = path.join(os.homedir(), ".cache", "enconvo", "logs", "teams_bot.log");
+
+export interface BotConfig {
+    enabled: boolean;
+    appId: string;
+    appPassword: string;
+    tenantId: string;
+    boundAgent: string;
+    allowedUsers: string[];
+    host: string;
+    port: number;
+    /** SSH host for the reverse tunnel; empty when the endpoint reaches this Mac another way. */
+    tunnelHost: string;
+    tunnelRemotePort: number;
+    /** Public HTTPS base address Teams reaches the bot at, for status checks. */
+    publicUrl: string;
+    /** Agents people may switch to with /agent; empty allows every agent. */
+    allowedAgents: string[];
+    /** In group chats and channels, answer only when the bot is @mentioned. */
+    requireMention: boolean;
+    /** How many earlier unmentioned messages to give the agent as context. */
+    contextMessages: number;
+    /** Start a new agent chat after this many idle hours; 0 never does. */
+    sessionIdleHours: number;
+}
+
+function str(value: unknown): string {
+    return typeof value === "string" ? value.trim() : "";
+}
+
+/** A tags preference arrives as an array; a text one as comma-separated text. */
+function list(value: unknown): string[] {
+    if (Array.isArray(value)) return value.map((v) => String(v).trim()).filter(Boolean);
+    return str(value).split(/[\s,;]+/).filter(Boolean);
+}
+
+export async function loadConfig(): Promise<BotConfig> {
+    const raw = (await CommandManageUtils.loadCommandConfig({
+        commandKey: SETTINGS_COMMAND_KEY,
+        decrypt: true,
+    })) as Record<string, unknown>;
+    const port = Number(raw.port);
+    const remotePort = Number(raw.tunnel_remote_port);
+    const contextMessages = Number(raw.context_messages ?? 20);
+    const idleHours = Number(raw.session_idle_hours ?? 0);
+    return {
+        enabled: raw.enabled === true || raw.enabled === "true",
+        appId: str(raw.app_id),
+        appPassword: str(raw.app_password),
+        tenantId: str(raw.tenant_id),
+        boundAgent: str(raw.bound_agent) || "agent|main",
+        allowedUsers: str(raw.allowed_users)
+            .split(/[\s,;]+/)
+            .map((id) => id.trim().toLowerCase())
+            .filter(Boolean),
+        host: str(raw.host) || "127.0.0.1",
+        port: Number.isInteger(port) && port > 0 && port < 65536 ? port : 3978,
+        tunnelHost: str(raw.tunnel_host),
+        tunnelRemotePort: Number.isInteger(remotePort) && remotePort > 0 && remotePort < 65536 ? remotePort : 3978,
+        publicUrl: str(raw.public_url).replace(/\/+$/, "").replace(/\/api\/messages$/, ""),
+        allowedAgents: list(raw.allowed_agents),
+        requireMention: raw.require_mention !== false && raw.require_mention !== "false",
+        contextMessages: Number.isFinite(contextMessages) ? Math.min(Math.max(Math.round(contextMessages), 0), 100) : 20,
+        sessionIdleHours: Number.isFinite(idleHours) && idleHours > 0 ? idleHours : 0,
+    };
+}
+
+/** Names of the settings the bot can't start without. */
+export function missingSettings(config: BotConfig): string[] {
+    const missing: string[] = [];
+    if (!config.appId) missing.push("App ID");
+    if (!config.appPassword) missing.push("App Secret");
+    return missing;
+}
+
+export function log(level: "INFO" | "WARN" | "ERROR", message: string, error?: unknown): void {
+    const detail = error instanceof Error ? ` ${error.message}` : error ? ` ${String(error)}` : "";
+    const line = `${new Date().toISOString()} ${level} ${message}${detail}\n`;
+    try {
+        fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
+        fs.appendFileSync(LOG_FILE, line);
+    } catch {
+        // Logging must never break the bot.
+    }
+}

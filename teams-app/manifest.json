@@ -1,0 +1,50 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.17/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.17",
+  "version": "1.0.0",
+  "id": "{{APP_ID}}",
+  "developer": {
+    "name": "{{DEVELOPER_NAME}}",
+    "websiteUrl": "https://github.com/hoangvantuan/enconvo-teams-bot",
+    "privacyUrl": "https://github.com/hoangvantuan/enconvo-teams-bot",
+    "termsOfUseUrl": "https://github.com/hoangvantuan/enconvo-teams-bot"
+  },
+  "name": { "short": "{{BOT_NAME}}", "full": "{{BOT_NAME}} (Enconvo)" },
+  "description": {
+    "short": "Chat with Enconvo agents from Teams.",
+    "full": "Sends your Teams messages to an Enconvo agent and posts its answers back, in 1:1 chats, group chats and channel threads."
+  },
+  "icons": { "color": "color.png", "outline": "outline.png" },
+  "accentColor": "#4F46E5",
+  "bots": [
+    {
+      "botId": "{{APP_ID}}",
+      "scopes": ["personal", "groupChat", "team"],
+      "supportsFiles": false,
+      "isNotificationOnly": false,
+      "commandLists": [
+        {
+          "scopes": ["personal", "groupChat", "team"],
+          "commands": [
+            { "title": "/new", "description": "Start a new conversation with the agent" },
+            { "title": "/agents", "description": "List the agents you can use" },
+            { "title": "/agent", "description": "Switch agent: /agent <number or name>" },
+            { "title": "/status", "description": "Show the agent and conversation state" },
+            { "title": "/help", "description": "Show the commands" }
+          ]
+        }
+      ]
+    }
+  ],
+  "permissions": ["identity", "messageTeamMembers"],
+  "validDomains": [],
+  "webApplicationInfo": { "id": "{{APP_ID}}", "resource": "api://botid-{{APP_ID}}" },
+  "authorization": {
+    "permissions": {
+      "resourceSpecific": [
+        { "name": "ChannelMessage.Read.Group", "type": "Application" },
+        { "name": "ChatMessage.Read.Chat", "type": "Application" }
+      ]
+    }
+  }
+}

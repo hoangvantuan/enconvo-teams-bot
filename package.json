@@ -1,0 +1,161 @@
+{
+  "$schema": "https://enconvo.com/schemas/extension.json",
+  "name": "teams_bot",
+  "version": "1.0.0",
+  "title": "Microsoft Teams Bot",
+  "description": "Chat with Enconvo agents from Microsoft Teams: 1:1 chats, group chats and channel threads.",
+  "author": "hoangvantuan",
+  "icon": "icon.png",
+  "license": "MIT",
+  "type": "module",
+  "categories": [
+    "Productivity"
+  ],
+  "commands": [
+    {
+      "name": "teams_bot",
+      "title": "Start Teams Bot",
+      "description": "Start or restart the Microsoft Teams bot that forwards Teams messages to an Enconvo agent.",
+      "commandType": "command",
+      "mode": "no-view",
+      "preferences": [
+        {
+          "name": "app_id",
+          "type": "textfield",
+          "title": "App ID",
+          "description": "Microsoft App ID (client ID) of the Azure Bot.",
+          "required": true
+        },
+        {
+          "name": "app_password",
+          "type": "password",
+          "title": "App Secret",
+          "description": "Client secret of the Azure Bot's app registration.",
+          "required": true
+        },
+        {
+          "name": "tenant_id",
+          "type": "textfield",
+          "title": "Tenant ID",
+          "description": "Microsoft Entra tenant ID for a single-tenant bot. Leave empty for a multi-tenant bot."
+        },
+        {
+          "name": "bound_agent",
+          "type": "dropdown",
+          "title": "Default agent",
+          "description": "The agent that answers when a conversation hasn't picked another one with /agent.",
+          "dataProxy": "im_channels/agent_list_dropdown",
+          "default": "agent|main"
+        },
+        {
+          "name": "allowed_agents",
+          "type": "tags",
+          "title": "Allowed agents",
+          "description": "Agents people may switch to in Teams with /agent. Leave empty to allow every agent.",
+          "dataProxy": "im_channels/agent_list_dropdown"
+        },
+        {
+          "name": "allowed_users",
+          "type": "textfield",
+          "title": "Allowed users",
+          "description": "Microsoft Entra object IDs of the people who may use the bot, separated by commas. Everyone else is refused and shown their ID."
+        },
+        {
+          "name": "require_mention",
+          "type": "checkbox",
+          "title": "Require @mention in groups and channels",
+          "description": "Answer group chat and channel messages only when they @mention the bot. Without RSC permissions Teams only sends those anyway.",
+          "default": true
+        },
+        {
+          "name": "context_messages",
+          "type": "number",
+          "title": "Context messages",
+          "description": "How many earlier messages that didn't mention the bot to give the agent as context (needs RSC permissions; 0 turns it off).",
+          "default": 20
+        },
+        {
+          "name": "session_idle_hours",
+          "type": "number",
+          "title": "New chat after idle hours",
+          "description": "Start a new agent chat when a conversation has been quiet this many hours. 0 keeps one chat forever.",
+          "default": 0
+        },
+        {
+          "name": "public_url",
+          "type": "textfield",
+          "title": "Public URL",
+          "description": "Public HTTPS address that reaches this bot, e.g. https://bot.example.com. Used to check the setup and to show the messaging endpoint for the Azure Bot.",
+          "placeholder": "https://bot.example.com"
+        },
+        {
+          "name": "host",
+          "type": "textfield",
+          "title": "Listen address",
+          "description": "Network address the bot listens on. Keep 127.0.0.1 when a reverse SSH tunnel brings Teams traffic in; use 0.0.0.0 only if Teams reaches this Mac directly.",
+          "default": "127.0.0.1"
+        },
+        {
+          "name": "port",
+          "type": "number",
+          "title": "Port",
+          "description": "Port of the messaging endpoint (/api/messages).",
+          "default": 3978
+        },
+        {
+          "name": "tunnel_host",
+          "type": "textfield",
+          "title": "Reverse SSH host",
+          "description": "Optional. SSH host (as in ~/.ssh/config) whose localhost port should reach this bot, for a server that already has the public HTTPS address. Leave empty if the endpoint reaches this Mac another way."
+        },
+        {
+          "name": "tunnel_remote_port",
+          "type": "number",
+          "title": "Server port",
+          "description": "Port on the SSH host that forwards to this bot.",
+          "default": 3978
+        },
+        {
+          "name": "enabled",
+          "type": "checkbox",
+          "title": "Start with Enconvo",
+          "description": "Turned on by Start Teams Bot and off by Stop Teams Bot.",
+          "default": false,
+          "visibility": "hidden"
+        }
+      ]
+    },
+    {
+      "name": "stop_teams_bot",
+      "title": "Stop Teams Bot",
+      "description": "Stop the Microsoft Teams bot and keep it off when Enconvo restarts.",
+      "commandType": "command",
+      "mode": "no-view"
+    }
+  ],
+  "scripts": {
+    "build": "enconvo plugin build",
+    "dev": "enconvo plugin build --dev",
+    "validate": "enconvo plugin validate",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts",
+    "teams-app": "node scripts/make-teams-app.mjs"
+  },
+  "dependencies": {
+    "@enconvo/api": "latest",
+    "jose": "^6.2.19"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsup": "^8.5.1",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3"
+  },
+  "lifecycle": {
+    "onApiServerStarted": {
+      "type": "api",
+      "path": "teams_bot/on_api_server_started"
+    }
+  },
+  "repository": "https://github.com/hoangvantuan/enconvo-teams-bot"
+}

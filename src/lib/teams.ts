@@ -1,0 +1,240 @@
+/**
+ * Pure helpers for reading Teams activities. No Enconvo or network calls here,
+ * so everything in this file is unit tested (see test/teams.test.ts).
+ */
+
+export interface ChannelAccount {
+    id?: string;
+    name?: string;
+    aadObjectId?: string;
+}
+
+export interface Entity {
+    type?: string;
+    mentioned?: ChannelAccount;
+    text?: string;
+}
+
+export interface Activity {
+    type?: string;
+    id?: string;
+    text?: string;
+    textFormat?: string;
+    serviceUrl?: string;
+    channelId?: string;
+    from?: ChannelAccount;
+    recipient?: ChannelAccount;
+    conversation?: { id?: string; conversationType?: string; tenantId?: string; name?: string };
+    entities?: Entity[];
+    channelData?: {
+        tenant?: { id?: string };
+        team?: { id?: string; name?: string };
+        channel?: { id?: string; name?: string };
+    };
+}
+
+/** Where a message was written. */
+export type ConversationKind = "personal" | "groupChat" | "channel";
+
+export function conversationKind(activity: Activity): ConversationKind {
+    const type = activity.conversation?.conversationType;
+    if (type === "channel" || type === "groupChat" || type === "personal") return type;
+    // Older payloads: channel conversations carry a team in channelData.
+    if (activity.channelData?.team?.id) return "channel";
+    return "personal";
+}
+
+/**
+ * The key one agent chat is kept under.
+ * - personal: the 1:1 chat with the bot
+ * - groupChat: the whole group chat (Teams group chats have no threads)
+ * - channel: one thread; Teams puts `;messageid=<root>` in the conversation id
+ */
+export function conversationKey(activity: Activity): string {
+    return activity.conversation?.id ?? "";
+}
+
+/** The thread root of a channel conversation, if any. */
+export function threadRootId(conversationId: string): string | undefined {
+    const match = /;messageid=(\d+)/.exec(conversationId);
+    return match?.[1];
+}
+
+/** True when the message @mentions the bot itself. */
+export function mentionsBot(activity: Activity): boolean {
+    const botId = activity.recipient?.id;
+    if (!botId) return false;
+    return (activity.entities ?? []).some(
+        (entity) => entity.type === "mention" && entity.mentioned?.id === botId,
+    );
+}
+
+function decodeEntities(text: string): string {
+    return text
+        .replace(/&nbsp;/g, " ")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&amp;/g, "&");
+}
+
+/**
+ * Plain text of a Teams message:
+ * - removes the bot's own @mention, keeps other people's mentions as `@Name`
+ * - turns a quoted reply (blockquote) into `> ` lines
+ * - drops the remaining HTML
+ */
+export function cleanText(activity: Activity): string {
+    let text = activity.text ?? "";
+    const botId = activity.recipient?.id;
+    for (const entity of activity.entities ?? []) {
+        if (entity.type !== "mention" || !entity.text) continue;
+        const replacement = entity.mentioned?.id === botId ? "" : `@${entity.mentioned?.name ?? ""}`;
+        text = text.split(entity.text).join(replacement);
+    }
+    // Any <at> tags left over (no entity sent): drop them only when they name the bot.
+    const botName = activity.recipient?.name;
+    text = text.replace(/<at>([^<]*)<\/at>/gi, (_all, name: string) =>
+        botName && name.trim() === botName ? "" : `@${name}`,
+    );
+    text = text.replace(/<blockquote[^>]*>([\s\S]*?)<\/blockquote>/gi, (_all, inner: string) => {
+        const quoted = decodeEntities(inner.replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>\s*<p>/gi, "\n").replace(/<[^>]+>/g, " "))
+            .split("\n")
+            .map((line) => line.replace(/\s+/g, " ").trim())
+            .filter(Boolean)
+            .map((line) => `> ${line}`)
+            .join("\n");
+        return quoted ? `\n${quoted}\n` : "";
+    });
+    text = text
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<\/p>\s*<p>/gi, "\n")
+        .replace(/<[^>]+>/g, "");
+    return decodeEntities(text)
+        .split("\n")
+        .map((line) => line.replace(/[ \t]+/g, " ").trim())
+        .join("\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+}
+
+export type BotCommand =
+    | { name: "help" }
+    | { name: "new" }
+    | { name: "status" }
+    | { name: "agents" }
+    | { name: "agent"; arg: string };
+
+/** Parses `/help`, `/new`, `/status`, `/agents` and `/agent <number|name>`. */
+export function parseCommand(text: string): BotCommand | undefined {
+    const match = /^\/([a-z]+)(?:\s+([\s\S]+))?$/i.exec(text.trim());
+    if (!match) return undefined;
+    const name = match[1].toLowerCase();
+    const arg = (match[2] ?? "").trim();
+    if (name === "help") return { name: "help" };
+    if (name === "new" || name === "reset") return { name: "new" };
+    if (name === "status") return { name: "status" };
+    if (name === "agents") return { name: "agents" };
+    if (name === "agent") return arg ? { name: "agent", arg } : { name: "agents" };
+    return undefined;
+}
+
+export interface AgentOption {
+    title: string;
+    value: string;
+}
+
+/** Finds an agent by its number in the list, its command key, or (part of) its title. */
+export function pickAgent(options: AgentOption[], arg: string): AgentOption | undefined {
+    const wanted = arg.trim().toLowerCase();
+    const index = Number(wanted);
+    if (Number.isInteger(index) && index >= 1 && index <= options.length) return options[index - 1];
+    return (
+        options.find((o) => o.value.toLowerCase() === wanted) ??
+        options.find((o) => o.value.toLowerCase().split("|").pop() === wanted) ??
+        options.find((o) => o.title.toLowerCase() === wanted) ??
+        options.find((o) => o.title.toLowerCase().includes(wanted))
+    );
+}
+
+export interface BufferedMessage {
+    from: string;
+    text: string;
+    at: string;
+}
+
+/** Keeps the newest messages within both limits. */
+export function trimBuffer(messages: BufferedMessage[], maxMessages: number, maxChars: number): BufferedMessage[] {
+    const kept: BufferedMessage[] = [];
+    let chars = 0;
+    for (let i = messages.length - 1; i >= 0 && kept.length < maxMessages; i--) {
+        const size = messages[i].from.length + messages[i].text.length + 4;
+        if (chars + size > maxChars) break;
+        chars += size;
+        kept.unshift(messages[i]);
+    }
+    return kept;
+}
+
+/**
+ * The message the agent receives. In group chats and channels several people talk,
+ * so each message carries its sender, and messages the bot saw but wasn't asked
+ * about come first as context.
+ */
+export function composePrompt(
+    kind: ConversationKind,
+    senderName: string,
+    text: string,
+    context: BufferedMessage[],
+): string {
+    if (kind === "personal" && !context.length) return text;
+    const lines: string[] = [];
+    if (context.length) {
+        lines.push("[Earlier messages in this conversation, not addressed to you]");
+        for (const message of context) lines.push(`${message.from}: ${message.text}`);
+        lines.push("", "[Message to you]");
+    }
+    lines.push(kind === "personal" ? text : `${senderName}: ${text}`);
+    return lines.join("\n");
+}
+
+/** Standing instructions for a new agent chat, by where the conversation happens. */
+export function conversationInstructions(activity: Activity, senderName: string): string {
+    const kind = conversationKind(activity);
+    const markdown = "Your reply is posted to Teams as Markdown; keep it readable in a chat window.";
+    if (kind === "personal") {
+        return `You are chatting one to one with ${senderName} in Microsoft Teams. ${markdown}`;
+    }
+    if (kind === "groupChat") {
+        const chat = activity.conversation?.name ? ` "${activity.conversation.name}"` : "";
+        return (
+            `You are a member of the Microsoft Teams group chat${chat}. Several people talk to you here; ` +
+            "each message starts with its sender's name, and you only see the messages that mention you " +
+            `plus any earlier messages given as context. Answer the person who asked. ${markdown}`
+        );
+    }
+    const team = activity.channelData?.team?.name;
+    const channel = activity.channelData?.channel?.name;
+    const where = [channel && `channel "${channel}"`, team && `team "${team}"`].filter(Boolean).join(" of ");
+    return (
+        `You are answering in one thread of a Microsoft Teams ${where || "channel"}. Several people may ` +
+        "write in this thread; each message starts with its sender's name, and you only see the messages " +
+        `that mention you plus any earlier messages given as context. ${markdown}`
+    );
+}
+
+/** Splits a long reply into messages Teams accepts (about 28 KB each). */
+export function splitMessage(text: string, limit = 20000): string[] {
+    if (text.length <= limit) return [text];
+    const parts: string[] = [];
+    let rest = text;
+    while (rest.length > limit) {
+        let cut = rest.lastIndexOf("\n", limit);
+        if (cut < limit / 2) cut = limit;
+        parts.push(rest.slice(0, cut));
+        rest = rest.slice(cut).replace(/^\n/, "");
+    }
+    if (rest) parts.push(rest);
+    return parts;
+}
