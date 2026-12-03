@@ -130,6 +130,69 @@ export function cleanText(activity: Activity): string {
         .trim();
 }
 
+interface GraphIdentity {
+    id?: string;
+    displayName?: string | null;
+}
+
+/** A group chat message as Microsoft Graph returns it (only the fields the bot reads). */
+export interface GraphChatMessage {
+    id: string;
+    messageType?: string;
+    createdDateTime: string;
+    deletedDateTime?: string | null;
+    from?: { user?: GraphIdentity | null; application?: GraphIdentity | null } | null;
+    body?: { contentType?: string; content?: string | null };
+    mentions?: Array<{ mentionText?: string; mentioned?: { user?: GraphIdentity | null; application?: GraphIdentity | null } | null }>;
+    attachments?: Array<{ contentType?: string | null; contentUrl?: string | null; name?: string | null }>;
+}
+
+/**
+ * Turns a group chat message read through Graph into the activity shape Teams sends, so it is
+ * cleaned and archived the same way. Answers undefined for what is not archived this way:
+ * system events, deleted messages, and the bot's own posts (archived when it sent them).
+ */
+export function graphMessageToActivity(
+    message: GraphChatMessage,
+    chat: { id: string; tenantId?: string },
+    bot: { appId: string; name?: string },
+): Activity | undefined {
+    if (message.messageType && message.messageType !== "message") return undefined;
+    if (message.deletedDateTime) return undefined;
+    const app = message.from?.application;
+    if (app?.id === bot.appId) return undefined;
+    const user = message.from?.user;
+
+    let text = message.body?.content ?? "";
+    if (message.body?.contentType !== "html") text = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    // Graph writes <at id="0">Name</at>; Teams activities write <at>Name</at>.
+    text = text.replace(/<at\b[^>]*>/gi, "<at>");
+    const entities: Entity[] = (message.mentions ?? []).map((mention) => {
+        const who = mention.mentioned?.application ?? mention.mentioned?.user;
+        return {
+            type: "mention",
+            text: `<at>${mention.mentionText ?? ""}</at>`,
+            mentioned: { id: who?.id, name: who?.displayName ?? mention.mentionText },
+        };
+    });
+    return {
+        type: "message",
+        id: message.id,
+        timestamp: message.createdDateTime,
+        text,
+        textFormat: "xml",
+        from: user
+            ? { id: user.id, aadObjectId: user.id, name: user.displayName ?? undefined }
+            : { id: app?.id, name: app?.displayName ?? undefined },
+        recipient: { id: bot.appId, name: bot.name },
+        conversation: { id: chat.id, conversationType: "groupChat", tenantId: chat.tenantId },
+        entities,
+        attachments: (message.attachments ?? [])
+            .filter((a) => a.contentUrl)
+            .map((a) => ({ contentType: a.contentType ?? undefined, contentUrl: a.contentUrl ?? undefined, name: a.name ?? undefined })),
+    };
+}
+
 export type BotCommand =
     | { name: "help" }
     | { name: "new" }

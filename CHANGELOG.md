@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0 — 2026-12-04
+
+- **Group chat: đọc tin bỏ lỡ khi được @mention.** Teams chỉ gửi cho bot tin @mention trong group chat, dù quyền RSC đã được cấp. Mỗi khi được @mention, bot đọc qua Microsoft Graph các tin nó chưa có (tới tin gần nhất của một người đã có trong kho) và lưu lại, nên agent thấy được cả các tin không @mention. Setting mới **Messages to fetch from Teams** (mặc định 50, 0 = tắt). Cần Tenant ID.
+- **Tải tin cũ hơn khi tìm:** route `teams_bot/history` có `load_from_teams` để agent tải tin group chat cũ hơn những gì kho đang có, rồi tìm; kết quả có `more_in_teams`.
+- **Thứ tự theo giờ gửi:** `history` khi duyệt và khi xem quanh một tin (`around_id`) sắp theo giờ gửi, vì tin đọc bù được lưu sau. Giờ trong kho được đưa về một dạng (mili giây, UTC); kho của 1.1 được chuyển tự động khi mở.
+
 ## 1.1.1 — 2026-12-04
 
 - `/status` trong group chat và channel có thêm dòng **Đọc mọi tin**: bot dùng Microsoft Graph thử đọc tin ở đó bằng tài khoản của nó, để biết quyền RSC đã thực sự được cấp chưa.

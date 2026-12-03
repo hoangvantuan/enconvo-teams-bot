@@ -1,7 +1,7 @@
 {
   "$schema": "https://enconvo.com/schemas/extension.json",
   "name": "teams_bot",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "title": "Microsoft Teams Bot",
   "description": "Chat with Enconvo agents from Microsoft Teams: 1:1 chats, group chats and channel threads.",
   "author": "hoangvantuan",
@@ -66,6 +66,13 @@
           "title": "Require @mention in groups and channels",
           "description": "Answer group chat and channel messages only when they @mention the bot. Without RSC permissions Teams only sends those anyway.",
           "default": true
+        },
+        {
+          "name": "fetch_messages",
+          "type": "number",
+          "title": "Messages to fetch from Teams",
+          "description": "Teams sends the bot only the group chat messages that @mention it. When @mentioned, the bot reads up to this many of the messages it missed, so the agent sees them; agents searching the archive may load this many older ones at a time. Needs Tenant ID and the RSC permission in the Teams app. 0 turns it off.",
+          "default": 50
         },
         {
           "name": "message_retention_days",

@@ -25,7 +25,7 @@
   {
     "name": "history",
     "title": "history",
-    "description": "Searches every Microsoft Teams message the Teams bot has seen (all messages in its chats and channels, its own replies, and the files on them), by keyword and by meaning. Each result has the message id, conversation, sender, time, text, files (local path or link) and a Teams link to cite.",
+    "description": "Searches every Microsoft Teams message the Teams bot has seen (messages in its chats and channels, its own replies, and the files on them), by keyword and by meaning. In group chats it can also load older messages from Teams first. Each result has the message id, conversation, sender, time, text, files (local path or link) and a Teams link to cite.",
     "routePath": "teams_bot/history",
     "parameters": {
       "type": "object",

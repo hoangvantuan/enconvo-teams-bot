@@ -150,3 +150,31 @@ test("messageLink builds chat and channel links", () => {
     );
     assert.equal(messageLink(group, undefined), undefined);
 });
+
+test("times share one format, and browsing follows send time, not archive order", () => {
+    const store = tempStore();
+    const at = (n: number) => `2026-12-03T10:0${n}:00.1234567Z`;
+    const id3 = store.addMessage({ conversation: group, activityId: "3", senderName: "A", text: "ba", createdAt: at(3) });
+    store.addMessage({ conversation: group, activityId: "bot", senderName: "Bot", fromBot: true, text: "trả lời", createdAt: at(4) });
+    // Read later from Graph: older messages archived after newer ones.
+    const id1 = store.addMessage({ conversation: group, activityId: "1", senderName: "B", text: "một", createdAt: "2026-12-03T10:01:00Z" });
+    store.addMessage({ conversation: group, activityId: "2", senderName: "C", text: "hai", createdAt: "2026-12-03T10:02:00.5Z" });
+
+    assert.equal(store.getMessages([id3])[0].createdAt, "2026-12-03T10:03:00.123Z");
+    assert.deepEqual(store.latest({ conversation: group.key }, 10).map((m) => m.text), ["một", "hai", "ba", "trả lời"]);
+    assert.deepEqual(store.around(id1, 2, 1).map((m) => m.text), ["một", "hai"]);
+    assert.deepEqual(store.around(id3, 1, 0).map((m) => m.text), ["hai", "ba"]);
+    assert.equal(store.newestFromPeopleAt(group.key), "2026-12-03T10:03:00.123Z");
+    assert.equal(store.oldestAt(group.key), "2026-12-03T10:01:00.000Z");
+});
+
+test("times stored by 1.1 are brought to one format when the archive opens", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "teams-bot-store-"));
+    const file = path.join(dir, "teams.db");
+    const first = new Store(file);
+    const id = first.addMessage({ conversation: group, activityId: "1", senderName: "A", text: "x" });
+    first.db.prepare("UPDATE messages SET created_at = ? WHERE id = ?").run("2026-12-03T18:41:37.9462993Z", id);
+    first.close();
+    const reopened = new Store(file);
+    assert.equal(reopened.getMessages([id])[0].createdAt, "2026-12-03T18:41:37.946Z");
+});

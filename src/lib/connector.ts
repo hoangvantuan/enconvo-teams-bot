@@ -1,5 +1,5 @@
 /** Sends activities back to Teams through the Bot Connector REST API. */
-import { splitMessage } from "./teams.js";
+import { type GraphChatMessage, splitMessage } from "./teams.js";
 
 const BOT_FRAMEWORK_SCOPE = "https://api.botframework.com/.default";
 
@@ -75,6 +75,47 @@ export async function checkMessageAccess(
     } catch (error) {
         return { granted: undefined, detail: error instanceof Error ? error.message : String(error) };
     }
+}
+
+/**
+ * Reads a group chat's messages through Microsoft Graph, newest first, 50 a page, with the bot's own
+ * app token (allowed where the RSC permission ChatMessage.Read.Chat was granted).
+ * - `before`: only messages sent before this time.
+ * - `stopAt`: stop at the first message sent before this time (Graph cannot filter "after").
+ * - `limit`: most messages to read. `more` tells whether older messages were left unread.
+ */
+export async function readChatMessages(
+    credentials: Credentials,
+    chatId: string,
+    options: { limit: number; before?: string; stopAt?: string },
+): Promise<{ messages: GraphChatMessage[]; more: boolean }> {
+    if (!credentials.tenantId) throw new Error("reading messages from Teams needs the Tenant ID in Settings");
+    // Written out as Graph documents it ($ kept, spaces as %20).
+    let query = "$top=50&$orderby=createdDateTime%20desc";
+    if (options.before) query += `&$filter=createdDateTime%20lt%20${new Date(options.before).toISOString()}`;
+    let url: string | undefined = `https://graph.microsoft.com/v1.0/chats/${encodeURIComponent(chatId)}/messages?${query}`;
+    const stopAt = options.stopAt ? Date.parse(options.stopAt) : undefined;
+    const messages: GraphChatMessage[] = [];
+    const token = await getToken(credentials, GRAPH_SCOPE, credentials.tenantId);
+    while (url) {
+        const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+        const body = (await response.json().catch(() => ({}))) as {
+            value?: GraphChatMessage[];
+            "@odata.nextLink"?: string;
+            error?: { code?: string; message?: string };
+        };
+        if (!response.ok) {
+            const reason = [body.error?.code, body.error?.message?.split(".")[0]].filter(Boolean).join(": ");
+            throw new Error(`Graph refused to list the chat's messages: ${reason || `HTTP ${response.status}`}`);
+        }
+        for (const message of body.value ?? []) {
+            if (stopAt !== undefined && Date.parse(message.createdDateTime) < stopAt) return { messages, more: false };
+            if (messages.length >= options.limit) return { messages, more: true };
+            messages.push(message);
+        }
+        url = body["@odata.nextLink"];
+    }
+    return { messages, more: false };
 }
 
 export interface ConversationRef {

@@ -123,6 +123,7 @@ CREATE TABLE IF NOT EXISTS messages(
 CREATE UNIQUE INDEX IF NOT EXISTS messages_activity ON messages(conversation_key, activity_id) WHERE activity_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS messages_conversation ON messages(conversation_key, id);
 CREATE INDEX IF NOT EXISTS messages_created ON messages(created_at);
+CREATE INDEX IF NOT EXISTS messages_conversation_time ON messages(conversation_key, created_at);
 CREATE INDEX IF NOT EXISTS messages_unchunked ON messages(conversation_key, id) WHERE chunk_id IS NULL;
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_words USING fts5(norm, content='messages', content_rowid='id', tokenize='unicode61');
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_trigrams USING fts5(norm, content='messages', content_rowid='id', tokenize='trigram');
@@ -168,6 +169,15 @@ function nowIso(): string {
     return new Date().toISOString();
 }
 
+/**
+ * One time format for every message (milliseconds, UTC), so text comparison orders by time:
+ * Teams sends up to 7 decimals, Graph 1 to 3.
+ */
+export function isoTime(value: string | undefined): string {
+    const time = value ? Date.parse(value) : NaN;
+    return Number.isNaN(time) ? nowIso() : new Date(time).toISOString();
+}
+
 /** Builds a Teams link to one message, when enough is known about its conversation. */
 export function messageLink(conversation: ConversationInfo | undefined, activityId: string | undefined): string | undefined {
     if (!conversation?.chatId || !activityId || !/^\d+$/.test(activityId)) return undefined;
@@ -204,6 +214,10 @@ export class Store {
         this.db = new DatabaseSync(file);
         this.db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;");
         this.db.exec(SCHEMA);
+        // 1.1.x stored times as Teams sent them; bring them to one format (once; later runs match nothing).
+        this.db.exec(
+            "UPDATE messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at) WHERE created_at NOT GLOB '????-??-??T??:??:??.???Z' AND strftime('%Y-%m-%dT%H:%M:%fZ', created_at) IS NOT NULL",
+        );
         this.filesDir = path.join(path.dirname(file), "files");
     }
 
@@ -338,7 +352,7 @@ export class Store {
                 message.mentionsBot ? 1 : 0,
                 message.text,
                 normalize(`${message.senderName} ${message.text}`),
-                message.createdAt ?? nowIso(),
+                isoTime(message.createdAt),
                 message.raw === undefined ? null : JSON.stringify(message.raw),
             );
         return Number(result.lastInsertRowid);
@@ -475,20 +489,41 @@ export class Store {
         return kept;
     }
 
-    /** Messages around one message in its conversation, oldest first. */
+    /** Messages around one message in its conversation by the time they were sent, oldest first. */
     around(id: number, before: number, after: number): StoredMessage[] {
-        const row = this.db.prepare("SELECT conversation_key FROM messages WHERE id = ?").get(id) as Row | undefined;
+        const row = this.db.prepare("SELECT conversation_key, created_at FROM messages WHERE id = ?").get(id) as Row | undefined;
         if (!row) return [];
         const key = row.conversation_key;
+        const at = row.created_at;
         const older = this.db
-            .prepare(`${Store.SELECT_MESSAGES} WHERE m.conversation_key = ? AND m.id < ? AND m.deleted_at IS NULL ORDER BY m.id DESC LIMIT ?`)
-            .all(key, id, before) as Row[];
+            .prepare(
+                `${Store.SELECT_MESSAGES} WHERE m.conversation_key = ? AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))
+                 AND m.deleted_at IS NULL ORDER BY m.created_at DESC, m.id DESC LIMIT ?`,
+            )
+            .all(key, at, at, id, before) as Row[];
         const newer = this.db
-            .prepare(`${Store.SELECT_MESSAGES} WHERE m.conversation_key = ? AND m.id >= ? AND m.deleted_at IS NULL ORDER BY m.id ASC LIMIT ?`)
-            .all(key, id, after + 1) as Row[];
+            .prepare(
+                `${Store.SELECT_MESSAGES} WHERE m.conversation_key = ? AND (m.created_at > ? OR (m.created_at = ? AND m.id >= ?))
+                 AND m.deleted_at IS NULL ORDER BY m.created_at ASC, m.id ASC LIMIT ?`,
+            )
+            .all(key, at, at, id, after + 1) as Row[];
         const messages = [...older.reverse(), ...newer].map((r) => this.toMessage(r));
         this.attachFiles(messages);
         return messages;
+    }
+
+    /** When the newest message from a person (not the bot) in this conversation was sent. */
+    newestFromPeopleAt(key: string): string | undefined {
+        const row = this.db
+            .prepare("SELECT MAX(created_at) AS at FROM messages WHERE conversation_key = ? AND from_bot = 0")
+            .get(key) as Row | undefined;
+        return (row?.at as string | null) ?? undefined;
+    }
+
+    /** When the oldest archived message of this conversation was sent. */
+    oldestAt(key: string): string | undefined {
+        const row = this.db.prepare("SELECT MIN(created_at) AS at FROM messages WHERE conversation_key = ?").get(key) as Row | undefined;
+        return (row?.at as string | null) ?? undefined;
     }
 
     countMessages(key?: string): number {
@@ -566,7 +601,7 @@ export class Store {
     latest(filters: SearchFilters, limit: number): StoredMessage[] {
         const { sql, params } = this.filterSql(filters);
         const rows = this.db
-            .prepare(`${Store.SELECT_MESSAGES} WHERE ${sql} ORDER BY m.id DESC LIMIT ?`)
+            .prepare(`${Store.SELECT_MESSAGES} WHERE ${sql} ORDER BY m.created_at DESC, m.id DESC LIMIT ?`)
             .all(...params, limit) as Row[];
         const messages = rows.map((r) => this.toMessage(r)).reverse();
         this.attachFiles(messages);

@@ -27,6 +27,8 @@ export interface BotConfig {
     allowedAgents: string[];
     /** In group chats and channels, answer only when the bot is @mentioned. */
     requireMention: boolean;
+    /** Most messages read from Teams at once: missed group chat messages on an @mention, or older ones for a search. 0 turns it off. */
+    fetchMessages: number;
     /** Days to keep archived messages; 0 keeps them for good. */
     messageRetentionDays: number;
     /** Days to keep downloaded files; 0 keeps them for good. */
@@ -57,6 +59,7 @@ export async function loadConfig(): Promise<BotConfig> {
         return Number.isFinite(n) && n > 0 ? Math.round(n) : n === 0 ? 0 : fallback;
     };
     const idleHours = Number(raw.session_idle_hours ?? 0);
+    const fetchMessages = Number(raw.fetch_messages ?? 50);
     return {
         enabled: raw.enabled === true || raw.enabled === "true",
         appId: str(raw.app_id),
@@ -74,6 +77,7 @@ export async function loadConfig(): Promise<BotConfig> {
         publicUrl: str(raw.public_url).replace(/\/+$/, "").replace(/\/api\/messages$/, ""),
         allowedAgents: list(raw.allowed_agents),
         requireMention: raw.require_mention !== false && raw.require_mention !== "false",
+        fetchMessages: Number.isFinite(fetchMessages) && fetchMessages > 0 ? Math.min(Math.round(fetchMessages), 1000) : 0,
         messageRetentionDays: days(raw.message_retention_days, 0),
         fileRetentionDays: days(raw.file_retention_days, 90),
         sessionIdleHours: Number.isFinite(idleHours) && idleHours > 0 ? idleHours : 0,

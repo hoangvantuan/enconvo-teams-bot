@@ -6,9 +6,18 @@ import { NativeAPI } from "@enconvo/api";
 import fs from "fs";
 import path from "path";
 import { DATA_DIR, log } from "./config.js";
-import { type Credentials, downloadAttachment, getTeamChannels } from "./connector.js";
+import { type Credentials, downloadAttachment, getTeamChannels, readChatMessages } from "./connector.js";
 import { type ConversationInfo, fuseRankings, type SearchFilters, Store, type StoredFile, type StoredMessage } from "./store.js";
-import { type Activity, cleanText, conversationKey, conversationKind, mentionsBot, threadRootId } from "./teams.js";
+import {
+    type Activity,
+    cleanText,
+    conversationKey,
+    conversationKind,
+    type GraphChatMessage,
+    graphMessageToActivity,
+    mentionsBot,
+    threadRootId,
+} from "./teams.js";
 
 const STORE_KEY = "__enconvo_teams_bot_store__";
 const WORKER_KEY = "__enconvo_teams_bot_worker__";
@@ -158,6 +167,57 @@ export function recordChange(activity: Activity): boolean {
     }
     store.editMessage(id, cleanText(activity), activity);
     return true;
+}
+
+// ---- messages Teams did not send ---------------------------------------
+
+/** Archives messages read through Graph, oldest first; skips those already archived. Answers how many were added. */
+async function archiveFromGraph(credentials: Credentials, info: ConversationInfo, messages: GraphChatMessage[]): Promise<number> {
+    const store = getStore();
+    const chatId = info.chatId ?? info.key;
+    let added = 0;
+    const oldestFirst = [...messages].sort((a, b) => Date.parse(a.createdDateTime) - Date.parse(b.createdDateTime));
+    for (const message of oldestFirst) {
+        if (store.findByActivity(message.id, info.key)) continue;
+        const activity = graphMessageToActivity(message, { id: chatId, tenantId: credentials.tenantId }, { appId: credentials.appId });
+        if (!activity) continue;
+        await recordIncoming(credentials, activity);
+        added++;
+    }
+    return added;
+}
+
+/**
+ * Teams sends a group chat's messages to the bot only when they @mention it. Before such a message is
+ * archived, this reads the ones it missed through Graph: newest first, back to the newest message
+ * from a person already archived (or `limit` messages in a chat seen for the first time).
+ */
+export async function fillChatGap(credentials: Credentials, activity: Activity, limit: number): Promise<number> {
+    const info = conversationInfo(activity);
+    if (info.kind !== "groupChat" || limit <= 0) return 0;
+    const stopAt = getStore().newestFromPeopleAt(info.key);
+    const { messages } = await readChatMessages(credentials, info.chatId ?? info.key, { limit, stopAt });
+    return archiveFromGraph(
+        credentials,
+        info,
+        messages.filter((m) => m.id !== activity.id),
+    );
+}
+
+/** Reads up to `limit` group chat messages older than the oldest one archived. */
+export async function loadOlderMessages(
+    credentials: Credentials,
+    conversationKey: string,
+    limit: number,
+): Promise<{ added: number; more: boolean }> {
+    const store = getStore();
+    const info = store.getConversationInfo(conversationKey);
+    if (!info || info.kind !== "groupChat") throw new Error("loading older messages from Teams works for group chats only");
+    const { messages, more } = await readChatMessages(credentials, info.chatId ?? info.key, {
+        limit,
+        before: store.oldestAt(info.key),
+    });
+    return { added: await archiveFromGraph(credentials, info, messages), more };
 }
 
 // ---- embeddings ---------------------------------------------------------

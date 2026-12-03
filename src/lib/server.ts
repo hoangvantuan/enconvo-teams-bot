@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
 import http from "http";
 import { chooseAgent, getConversation, listAgents, resetSession, runTurn } from "./agent.js";
-import { getStore, recordChange, recordIncoming, recordReply, startArchiveWorker, stopArchiveWorker } from "./archive.js";
+import { fillChatGap, getStore, recordChange, recordIncoming, recordReply, startArchiveWorker, stopArchiveWorker } from "./archive.js";
 import { AuthError, verifyBotFrameworkToken } from "./auth.js";
 import { type BotConfig, loadConfig, log, missingSettings } from "./config.js";
 import { checkMessageAccess, type ConversationRef, type Credentials, getBotToken, sendText, sendTyping } from "./connector.js";
@@ -209,6 +209,16 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
     if (config.tenantId && tenant && tenant.toLowerCase() !== config.tenantId.toLowerCase()) {
         log("WARN", `Ignored a message from another tenant (${tenant})`);
         return;
+    }
+
+    // Teams sent this group chat message only because it @mentions the bot: first archive the ones it missed.
+    if (kind === "groupChat" && config.fetchMessages > 0 && mentionsBot(activity)) {
+        try {
+            const added = await fillChatGap(credentials, activity, config.fetchMessages);
+            if (added) log("INFO", `Read ${added} missed group chat messages from Teams`);
+        } catch (error) {
+            log("WARN", "Reading missed group chat messages from Teams failed", error);
+        }
     }
 
     // Every message is archived, whether or not the bot answers it.

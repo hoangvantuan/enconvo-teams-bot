@@ -21,7 +21,16 @@ Một số chi tiết:
 
 Nếu không có quyền RSC, Teams **chỉ gửi cho bot những tin @mention bot**, nên bot không biết mọi người đã nói gì trước đó.
 
-Khi gói ứng dụng Teams có quyền RSC (`ChannelMessage.Read.Group`, `ChatMessage.Read.Chat`; gói mặc định của `npm run teams-app` có sẵn), Teams gửi cho bot mọi tin trong nhóm hoặc channel mà bot được thêm vào. Lúc đó:
+Gói ứng dụng Teams mặc định của `npm run teams-app` có hai quyền RSC: `ChannelMessage.Read.Group` cho channel và `ChatMessage.Read.Chat` cho group chat. Hai nơi này nhận tin khác nhau:
+
+- **Channel:** Teams gửi cho bot mọi tin trong channel mà bot được thêm vào.
+- **Group chat:** Teams vẫn chỉ gửi tin @mention bot, dù quyền đã được cấp (đã thử ngày 2026-12-04; hermes-teams cũng vậy). Vì thế, mỗi khi được @mention, bot tự đọc các tin nó bỏ lỡ qua Microsoft Graph, trước khi lưu tin @mention:
+  - Bot đọc từ tin mới nhất trở về trước, dừng ở tin gần nhất của một người đã có trong kho. Tin nào đã có trong kho (so theo mã tin) thì bỏ qua.
+  - Chat bot chưa từng thấy: bot đọc các tin gần nhất.
+  - Mỗi lần đọc tối đa **Messages to fetch from Teams** tin (mặc định 50; 0 = tắt). Cần **Tenant ID** trong Settings và quyền RSC trong nhóm đó (`/status` có dòng **Đọc mọi tin: có**).
+  - Nếu Graph lỗi, bot ghi WARN vào log và vẫn trả lời như bình thường.
+
+Sau đó:
 
 1. Mọi tin đều được lưu vào kho tin. Tin **không** @mention bot không được trả lời.
 2. Khi có người @mention bot, agent nhận kèm các tin **nó chưa thấy** trong cuộc trò chuyện đó: các tin từ lần trả lời trước tới giờ, tối đa khoảng 8.000 ký tự (giữ các tin mới nhất), với ghi chú "Earlier messages in this conversation, not addressed to you". Tin cũ hơn thì agent tự tìm trong kho.
@@ -31,6 +40,8 @@ Khi gói ứng dụng Teams có quyền RSC (`ChannelMessage.Read.Group`, `ChatM
 Tin của người **không** có trong Allowed users vẫn được lưu và dùng làm ngữ cảnh, vì đó là nội dung thật của cuộc trò chuyện. Nhưng người đó không ra lệnh được cho bot: bot không trả lời khi họ @mention.
 
 Nếu bot được thêm vào nhóm **trước khi** gói ứng dụng có quyền RSC, nhóm đó chưa cấp quyền: gỡ bot khỏi nhóm rồi thêm lại.
+
+Agent cũng có thể tải tin **cũ hơn** tin cũ nhất trong kho của một group chat: route `teams_bot/history` với `load_from_teams: true` và `conversation`. Mỗi lần gọi tải tối đa **Messages to fetch from Teams** tin rồi mới tìm. Kết quả có `more_in_teams: true` nếu Teams còn tin cũ hơn.
 
 ## Kho tin và tìm kiếm
 
