@@ -23,6 +23,7 @@ src/
 test/                Kiểm thử cho lib/teams.ts và lib/store.ts
 teams-app/           Mẫu gói ứng dụng Teams (manifest và icon)
 scripts/make-teams-app.mjs  Tạo gói ứng dụng Teams (.zip)
+.github/workflows/release.yml  CI: build và tạo release khi có commit vào main
 ```
 
 Mỗi lệnh và mỗi route Enconvo chạy trong một Worker riêng. Riêng listener HTTP cần sống lâu, nên nó chạy trong tiến trình Local API server của Enconvo. Trạng thái của listener được giữ trên `globalThis`, để các route (`start`, `stop`, `status`) cùng thấy một listener dù mỗi route được bundle riêng.
@@ -63,13 +64,18 @@ Log nằm ở `~/.cache/enconvo/logs/teams_bot.log`. Kho tin (tin, file, liên k
 
 ## Phát hành
 
-1. Tăng `version` trong `package.json` và ghi `CHANGELOG.md`.
-2. Chạy `npm test && npm run typecheck && npm run build && npm run validate`.
-3. Đóng gói từ bản vừa build: `cd ~/.config/enconvo/extension && zip -qr teams_bot-<version>.zip teams_bot`.
-4. Tạo tag và release:
-   ```sh
-   git tag v<version> && git push --tags
-   gh release create v<version> teams_bot-<version>.zip
-   ```
-5. Cập nhật một máy đang chạy: `enconvo plugin install teams_bot-<version>.zip`, rồi chạy **Stop Teams Bot** và **Start Teams Bot**.
-6. Nếu gói ứng dụng Teams cần đổi (quyền, tên, icon): tạo gói mới và tải lên dạng **Update** ([azure-setup.md §5](azure-setup.md#5-cài-bot-vào-teams)). Gói `.zip` không commit vào git.
+Phát hành chạy tự động bằng GitHub Actions (`.github/workflows/release.yml`) mỗi khi có commit hoặc PR được merge vào `main`:
+
+1. Chạy `npm ci`, `npm run typecheck`, `npm test`.
+2. Build với một `HOME` riêng trong máy CI, rồi `npm run validate`.
+3. Nén thư mục vừa build thành `teams_bot-<version>.zip` và đính kèm vào lần chạy (mục *Artifacts*).
+4. Nếu chưa có release `v<version>`: tạo tag và release đó, kèm file zip, nội dung lấy từ mục `## <version>` trong `CHANGELOG.md`. Nếu release đã có: chỉ build, không tạo gì thêm.
+
+Vì vậy, muốn ra bản mới thì:
+
+1. Tăng `version` trong `package.json` và ghi mục `## <version> — <ngày>` trong `CHANGELOG.md`.
+2. Merge vào `main`. Xem kết quả ở tab **Actions** và **Releases** trên GitHub.
+3. Cập nhật một máy đang chạy: tải `teams_bot-<version>.zip` từ release, chạy `enconvo plugin install teams_bot-<version>.zip`, rồi chạy **Stop Teams Bot** và **Start Teams Bot**.
+4. Nếu gói ứng dụng Teams cần đổi (quyền, tên, icon): tạo gói mới và tải lên dạng **Update** ([azure-setup.md §5](azure-setup.md#5-cài-bot-vào-teams)). Gói `.zip` không commit vào git.
+
+Có thể chạy lại workflow bằng tay ở tab **Actions** (*Run workflow*). Build tay trên máy vẫn dùng được: `npm run build`, rồi `cd ~/.config/enconvo/extension && zip -qr teams_bot-<version>.zip teams_bot`.
