@@ -71,7 +71,7 @@ Dừng bot: chạy **Stop Teams Bot**.
 | Require @mention in groups and channels | Bật | Trong nhóm và channel, chỉ trả lời tin có @mention bot. Setting này chỉ quyết định bot có trả lời; nó không quyết định Teams gửi tin nào. |
 | Auto-fetch group chat context | Bật | Đọc bù tin group chat bot bỏ lỡ qua Microsoft Graph: khi được @mention và ở nền. Tắt thì agent chỉ thấy những tin Teams gửi tới. Khi Teams đã gửi đủ tin, phần này chỉ còn che tin tới lúc máy tắt, máy ngủ, tunnel đứt; đọc dở vì chạm trần thì vòng nền đi nốt phần còn lại. |
 | Messages to fetch from Teams | 50 | Số tin tối đa bot đọc từ Teams **mỗi lần**: tin group chat bỏ lỡ khi được @mention, phần đọc tiếp ở nền, và tin cũ agent tải về khi tìm. Tối đa 200. 0 = không đọc gì. Cần Tenant ID và quyền RSC. |
-| Keep messages (days) | 0 | Số ngày giữ tin trong kho. 0 = giữ mãi. |
+| Keep messages (days) | 0 | Số ngày giữ tin trong kho của plugin. 0 = giữ mãi. Chỉ xóa trong kho này; chat agent và Memory trong Enconvo vẫn giữ ([docs/conversations.md](docs/conversations.md#bộ-nhớ-dài-hạn-của-agent)). |
 | Keep files (days) | 90 | Số ngày giữ file đã tải về; sau đó chỉ còn tên và link. 0 = giữ mãi. |
 | New chat after idle hours | 0 | Sau bao nhiêu giờ không dùng thì tự bắt đầu chat mới. 0 = không bao giờ. |
 | Public URL | — | Địa chỉ HTTPS công khai của bot, dùng để tự kiểm tra và hiện messaging endpoint. |
