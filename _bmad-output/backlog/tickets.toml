@@ -1,0 +1,47 @@
+[[entry]]
+id = 3
+type = "story"
+title = "The bot still downloads 1:1 files after Microsoft's 2027-01-15 file change"
+description = "1:1 file download keeps working using File.ReadSelected.User and an app-only token from a certificate, without tempauth. A person creates the certificate in the Entra app and updates the Teams app."
+verify = "With tempauth unused, a file sent to the bot in a 1:1 chat reaches the agent and the archive."
+hitl = true
+risk = "high"
+references = ["issue — https://github.com/hoangvantuan/enconvo-teams-bot/issues/12", "docs — https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/bots-filesv4"]
+notes = ["Deadline: 2027-01-15 for File.ReadSelected.User; tempauth works until 2027-03-01 (issue #12).", "High risk: beyond the criteria, test a real 1:1 file download on the live Teams tenant before 2027-01-15."]
+refine = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "Docs say Keep messages clears only the plugin's archive"
+description = "README and docs/conversations.md state that Keep messages (days) deletes only the plugin's own archive, and advise how to keep Enconvo chats and Memory short."
+verify = "No sentence in README.md or docs/ implies that the retention setting deletes data held in Enconvo."
+hitl = false
+risk = "low"
+references = ["issue — https://github.com/hoangvantuan/enconvo-teams-bot/issues/8"]
+notes = ["The overstated sentence is now at docs/conversations.md:201 (issue text said 172)."]
+refine = true
+
+[[entry]]
+id = 5
+type = "bug"
+title = "Reading missed messages fails every restart in a group chat where the bot app was removed"
+description = "A group chat without the bot app installed logs a WARN at every restart, and the log omits the HTTP status. The bot should record the status and skip chats where it is not installed until it hears from them again."
+verify = "The failed read logs its HTTP status; a chat with the app removed no longer logs a WARN at each restart; a new activity from it re-enables reading."
+hitl = false
+risk = "low"
+references = ["issue — https://github.com/hoangvantuan/enconvo-teams-bot/issues/7"]
+notes = ["Seen on group chat sol-dept-proj-dev three times on 2026-12-04 (issue #7)."]
+refine = true
+
+[[entry]]
+id = 6
+type = "story"
+title = "Images sent with an @mention in a group chat or channel reach the agent"
+description = "When the bot receives an activity with an image/* attachment in a group chat or channel, it downloads the image with the SDK's authenticated client and passes it to the agent like 1:1 files. No new permission is needed."
+verify = "An image posted with an @mention in a group chat and in a channel reaches the agent and is stored in the archive."
+hitl = false
+risk = "low"
+references = ["issue — https://github.com/hoangvantuan/enconvo-teams-bot/issues/11", "docs — https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/agents-inline-images"]
+notes = ["Files and images of messages read through Graph are out of scope; they wait on admin consent in issue #16."]
+refine = true
