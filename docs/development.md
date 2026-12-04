@@ -21,9 +21,10 @@ src/
     auth.ts          Kiểm tra JWT của Bot Framework và Entra ID (thư viện jose)
     connector.ts     Lấy token của bot và gửi tin hoặc "đang gõ" về Teams
     config.ts        Đọc Settings, ghi log
+    events.ts        Ghi nhật ký đo lường events.jsonl: từng lượt trả lời, lệnh, lần tìm lịch sử, reaction (có test)
     tunnel.ts        SSH ngược (không bắt buộc)
     public-check.ts  Kiểm tra Public URL tới đúng bot đang chạy
-test/                Kiểm thử: teams, store, backfill, flow (chạy handleMessage thật), history, config, connector
+test/                Kiểm thử: teams, store, backfill, flow (chạy handleMessage thật), history, config, connector, events
 teams-app/           Mẫu gói ứng dụng Teams (manifest và icon)
 scripts/make-teams-app.mjs  Tạo gói ứng dụng Teams (.zip)
 .github/workflows/release.yml  CI: build và tạo release khi có commit vào main
@@ -61,6 +62,25 @@ curl -X POST http://localhost:54535/api/teams_bot/conversations -H 'Content-Type
 `status` trả về `running`, `listening`, `instanceId`, `lastActivityAt`, `lastError`, `messagesHandled`, `tunnel`, `defaultAgent`, `publicCheck`.
 
 Log nằm ở `~/.cache/enconvo/logs/teams_bot.log`. Kho tin (tin, file, liên kết cuộc trò chuyện với chat agent) nằm ở `~/.config/enconvo/teams_bot/teams.db`; xem nhanh bằng `sqlite3 teams.db 'select count(*) from messages'`. Bản 1.0 lưu ở `conversations.json`; lần chạy đầu của 1.1 tự chuyển sang `teams.db` và đổi tên file cũ thành `conversations.json.migrated`.
+
+## Nhật ký đo lường
+
+Bot ghi mỗi việc nó làm thành một dòng JSON trong `~/.config/enconvo/teams_bot/events.jsonl`, để sau một thời gian chạy thì đo được bot trả lời nhanh hay chậm, lỗi ở đâu, đưa gì cho agent và người dùng phản ứng ra sao. File **không chứa nội dung tin nhắn**: nội dung nằm trong `teams.db`, và mỗi dòng trỏ tới đó bằng key cuộc trò chuyện và id tin. Quá 20 MB thì file được đổi tên thành `events.jsonl.1` (thay bản cũ hơn) và bắt đầu file mới. Ghi lỗi thì bỏ qua, không làm hỏng lượt trả lời. Hai tiến trình cùng vượt 20 MB một lúc có thể làm mất bản `.1` cũ; hiếm và chấp nhận được. Khi chạy `node --test`, bot không ghi vào file thật nếu test quên trỏ sang file tạm.
+
+| `type` | Khi nào | Trường chính |
+|---|---|---|
+| `turn` | Mỗi tin bot trả lời bằng agent | `conversation`, `kind`, `message_id` (id trong `teams.db`), `agent`, `outcome` (`answered` · `question` · `failed` · `stopped` · `timeout` · `empty` · `error`), `error` (cắt 300 ký tự), `reply_failed` và `reply_error` (gửi câu trả lời về Teams lỗi: người dùng không thấy gì), `ms_total`, `ms_gap` (đọc bù), `ms_agent`, `chat` (`continued` · `new`), `new_chat_reason`, `recap_messages` (số tin của chat cũ đưa lại cho chat mới), `retried_new_chat`, `answered_question`, `unseen`, `skipped`, `gap_added`, `gap_truncated`, `gap_failed`, `notes`, `prompt_chars` (0 khi tin chỉ gửi giá trị của lựa chọn), `files`, `reply_chars` |
+| `command` | Mỗi lệnh `/…` | `name`, `ok`, `reply_failed`, `ms_total` |
+| `history` | Mỗi lần agent gọi `teams_bot/history` | `conversation`, `mode` (`error` khi tìm lỗi, kèm `error`), `query` (agent viết, cắt 200 ký tự), `around`, `load_from_teams`, `results`, `ms_total` |
+| `reaction` | Ai đó thêm hoặc bỏ reaction | `message_activity_id` (cột `activity_id` trong `teams.db`), `added`, `removed`, `user_id` |
+
+Ví dụ, độ trễ trung vị và số lượt lỗi theo ngày (cần `jq`; `at` là giờ UTC, nên một ngày ở đây bắt đầu lúc 7 giờ sáng giờ Việt Nam):
+
+```sh
+jq -s 'map(select(.type=="turn")) | group_by(.at[0:10]) | map({day: .[0].at[0:10], turns: length, errors: map(select(.outcome=="error" or .outcome=="failed")) | length, median_ms: (map(.ms_total) | sort | .[length/2|floor])})' ~/.config/enconvo/teams_bot/events.jsonl
+```
+
+Reaction trên câu trả lời của bot: nối `message_activity_id` với `messages.activity_id` có `from_bot = 1` trong `teams.db`.
 
 `node:sqlite` được nạp bằng `process.getBuiltinModule` vì bộ đóng gói của Enconvo đổi `node:sqlite` thành `sqlite`. Chạy test bằng Node 22.13 trở lên (Node của Enconvo đã đủ).
 

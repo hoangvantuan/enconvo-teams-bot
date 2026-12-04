@@ -27,6 +27,9 @@ export interface Activity {
     id?: string;
     timestamp?: string;
     replyToId?: string;
+    /** messageReaction only: what was added and removed, e.g. { type: "like" }. */
+    reactionsAdded?: Array<{ type?: string }>;
+    reactionsRemoved?: Array<{ type?: string }>;
     text?: string;
     attachments?: Attachment[];
     textFormat?: string;

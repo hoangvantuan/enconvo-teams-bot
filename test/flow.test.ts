@@ -15,6 +15,7 @@ import { conversationInfo } from "../src/lib/archive.js";
 import { getStore } from "../src/lib/archive.js";
 import { getConversation, setAgentRouteCaller, setStoreProvider, updateConversation } from "../src/lib/agent.js";
 import { type BotConfig, configFrom } from "../src/lib/config.js";
+import { setEventsFile } from "../src/lib/events.js";
 import { handleMessage, setDeps, setTransport } from "../src/lib/server.js";
 import { type ConversationInfo, Store } from "../src/lib/store.js";
 import { type Activity, cleanText, mentionsBot } from "../src/lib/teams.js";
@@ -45,6 +46,8 @@ interface Harness {
     /** Makes the next call of that route fail, once. */
     failNext(route: string): void;
     lastCall(route: string): Record<string, unknown>;
+    /** Every line the bot wrote to the events file, parsed. */
+    events(): Array<Record<string, unknown>>;
     close(): void;
 }
 
@@ -76,6 +79,8 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
         ...settings,
     });
 
+    const eventsFile = path.join(dir, "events.jsonl");
+    setEventsFile(eventsFile);
     setStoreProvider(() => store);
     setTransport({
         sendText: async (_credentials, _ref, text) => {
@@ -164,7 +169,12 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
             assert.ok(found, `the bot called ${route}`);
             return found.params;
         },
+        events: () =>
+            fs.existsSync(eventsFile)
+                ? fs.readFileSync(eventsFile, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>)
+                : [],
         close: () => {
+            setEventsFile(undefined);
             setStoreProvider(undefined);
             setDeps(undefined);
             setTransport(undefined);
@@ -536,4 +546,84 @@ test("a 1:1 chat that went idle comes back with a recap too", async (t) => {
     const prompt = String(h.lastCall("agent/call").message);
     assert.match(prompt, /\[BEGIN earlier chat in Enconvo — already answered, reference only\]/);
     assert.match(prompt, /Kim: báo cáo Q3 còn thiếu mục chi phí/, "a 1:1 recap holds the bot's own reply");
+});
+
+test("each answered message writes one turn event with its timing, chat and prompt, and no message text", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "doanh thu quý 3 thế nào", at: at(0) }));
+    await h.run(message({ id: "m2", sender: BINH, text: "chi phí tăng 5%", at: at(1), mention: false }));
+    await h.run(message({ id: "m3", sender: AN, text: "so với quý 2 thì sao", at: at(2) }));
+    const turns = h.events().filter((e) => e.type === "turn");
+    assert.equal(turns.length, 2, "the unmentioned message is archived, not a turn");
+    assert.equal(turns[0].outcome, "answered");
+    assert.equal(turns[0].chat, "new");
+    assert.equal(turns[1].chat, "continued");
+    assert.equal(turns[1].unseen, 1, "Bình's message went with the second turn");
+    assert.equal(typeof turns[1].ms_total, "number");
+    assert.ok(Number(turns[1].prompt_chars) > 0);
+    assert.equal(turns[1].reply_chars, 2);
+    const raw = JSON.stringify(h.events());
+    assert.doesNotMatch(raw, /doanh thu|chi phí|quý 2/, "no message text goes to the events file");
+});
+
+test("a failed gap read and a failed agent call are told apart in the turn event", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    // A new chat that cannot be opened is an error; a saved chat that fails is retried in a new one.
+    h.failNext("agent/call");
+    await h.run(message({ id: "m1", sender: AN, text: "tóm tắt giúp", at: at(0) }));
+    await h.run(message({ id: "m2", sender: AN, text: "lần nữa", at: at(1) }));
+    h.setGap(new Error("Graph refused"));
+    h.failNext("agent/call");
+    await h.run(message({ id: "m3", sender: AN, text: "lần ba", at: at(2) }));
+    const [first, second, third] = h.events().filter((e) => e.type === "turn");
+    assert.equal(first.outcome, "error");
+    assert.match(String(first.error), /saved chat is gone/);
+    assert.equal(second.outcome, "answered");
+    assert.equal(third.gap_failed, true);
+    assert.equal(third.notes, 1);
+    assert.equal(third.outcome, "answered");
+    assert.equal(third.retried_new_chat, true);
+    assert.equal(third.chat, "new");
+});
+
+test("a command writes a command event, not a turn", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "/status", at: at(0) }));
+    const events = h.events();
+    assert.equal(events.length, 1);
+    assert.equal(events[0].type, "command");
+    assert.equal(events[0].name, "status");
+    assert.equal(events[0].ok, true);
+});
+
+test("a reply Teams refuses still writes the turn event, marked as not delivered", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    setTransport({
+        sendText: async () => {
+            throw new Error("Teams said 503");
+        },
+        sendTyping: async () => undefined,
+    });
+    await assert.rejects(h.run(message({ id: "m1", sender: AN, text: "chào", at: at(0) })), /503/);
+    const [turn] = h.events();
+    assert.equal(turn.type, "turn");
+    assert.equal(turn.outcome, "answered");
+    assert.equal(turn.reply_failed, true);
+    assert.match(String(turn.reply_error), /503/);
+});
+
+test("a new chat after the old one is gone reports how many earlier messages it was given", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "câu một", at: at(0) }));
+    h.failNext("agent/call");
+    await h.run(message({ id: "m2", sender: AN, text: "câu hai", at: at(1) }));
+    const turns = h.events().filter((e) => e.type === "turn");
+    assert.equal(turns[0].recap_messages, 0, "the first chat had nothing earlier to give back");
+    assert.equal(turns[1].retried_new_chat, true);
+    assert.ok(Number(turns[1].recap_messages) >= 1, "the retried chat got the earlier messages back");
 });
