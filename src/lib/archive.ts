@@ -19,7 +19,9 @@ import {
     threadRootId,
 } from "./teams.js";
 
-const STORE_KEY = "__enconvo_teams_bot_store__";
+// Enconvo's API server outlives plugin updates, and so does whatever is kept on globalThis. Bump the
+// version when Store changes so new code never reuses an instance of the old class.
+const STORE_KEY = "__enconvo_teams_bot_store_v2__";
 const WORKER_KEY = "__enconvo_teams_bot_worker__";
 const MAX_FILE_BYTES = 50 * 1_048_576;
 const CHUNK_MESSAGES = 10;
@@ -39,6 +41,13 @@ export function getStore(): Store {
         global[STORE_KEY] = store;
     }
     return store;
+}
+
+/** Closes the shared connection; the next getStore() opens a fresh one with the current code. */
+export function closeStore(): void {
+    const global = globalThis as Record<string, unknown>;
+    (global[STORE_KEY] as Store | undefined)?.close();
+    delete global[STORE_KEY];
 }
 
 export function conversationInfo(activity: Activity): ConversationInfo {

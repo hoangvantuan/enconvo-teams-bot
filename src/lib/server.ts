@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
 import http from "http";
 import { chooseAgent, getConversation, listAgents, resetSession, runTurn } from "./agent.js";
-import { fillChatGap, getStore, recordChange, recordIncoming, recordReply, startArchiveWorker, stopArchiveWorker } from "./archive.js";
+import { closeStore, fillChatGap, getStore, recordChange, recordIncoming, recordReply, startArchiveWorker, stopArchiveWorker } from "./archive.js";
 import { AuthError, verifyBotFrameworkToken } from "./auth.js";
 import { type BotConfig, loadConfig, log, missingSettings } from "./config.js";
 import { checkMessageAccess, type ConversationRef, type Credentials, getBotToken, sendText, sendTyping } from "./connector.js";
@@ -381,6 +381,8 @@ export async function stopBot(): Promise<void> {
         server.closeAllConnections?.();
         log("INFO", "Teams bot stopped");
     }
+    // Lets an updated plugin open the archive with its own code on the next start.
+    closeStore();
 }
 
 /** Starts the listener with the saved settings, or restarts it. Safe to call again. */
