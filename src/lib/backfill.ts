@@ -22,7 +22,7 @@ export const WAKE_GAP_MS = 3 * 60_000;
 /** How long a chat whose gap read keeps failing is left alone at first; it doubles with each failure. */
 export const GAP_RETRY_BASE_MS = 5 * 60_000;
 
-/** The longest a failing chat is left alone: one attempt an hour, so a permission problem stays visible. */
+/** The longest a failing chat is left alone: one attempt an hour, so a lasting failure (other than a 403/404 refusal, which pauses the chat) stays visible. */
 export const GAP_RETRY_MAX_MS = 60 * 60_000;
 
 /** A chat whose gap reads keep failing: how many in a row, and when to try it again. */
@@ -58,6 +58,35 @@ function noteGapFailure(store: Store, key: string, nowMs: number): number {
 
 function noteGapProgress(store: Store, key: string): void {
     failuresOf(store).delete(key);
+}
+
+/** Graph answers these when the app is not installed in a chat or the chat has not granted its RSC permission; retrying does not heal them. */
+function notInstalled(status: number | undefined): boolean {
+    return status === 403 || status === 404;
+}
+
+/** A chat whose gap read Graph refused with 403/404 (app not installed, or RSC permission not granted): background reads leave it alone. */
+function gapReadsPaused(store: Store, key: string): boolean {
+    return store.getState(key).gapReadRefused !== undefined;
+}
+
+/**
+ * Lets background reads take up a chat again after Graph refused it with 403/404: called for every
+ * activity Teams sends from the chat, since one arriving means the app is back there. Writes nothing
+ * when the chat carries no mark.
+ */
+export function resumeGapReads(store: Store, key: string): boolean {
+    if (!gapReadsPaused(store, key)) return false;
+    store.updateState(
+        key,
+        (current) => {
+            const next = { ...current };
+            delete next.gapReadRefused;
+            return next;
+        },
+        "groupChat",
+    );
+    return true;
 }
 
 function gapTooSoon(store: Store, key: string, nowMs: number): boolean {
@@ -206,18 +235,31 @@ async function readOneChat(
     // the stretch when this read continued one, otherwise to the newest message it read.
     const filledUntil = truncated ? undefined : options.resume ? (state.gapResumeTop ?? newest ?? state.gapFilledUntil) : (newest ?? state.gapFilledUntil);
     const cursor = gapCursorAfter(read, { ...state, gapFilledUntil: stopAt ?? state.gapFilledUntil }, filledUntil);
-    if (truncated && !read.messages.length) {
+    const refusedAs = truncated && !read.messages.length && notInstalled(read.status) ? read.status : undefined;
+    if (refusedAs !== undefined) {
+        // The app is not installed in this chat, or the chat has not granted its RSC permission: retrying will not help, so the chat is skipped
+        // until it is heard from again, and this is logged once instead of on every restart.
+        noteGapProgress(deps.store, key);
+        deps.log?.(
+            "WARN",
+            `Reading the missed messages of group chat ${info.name ?? key} was refused (HTTP ${refusedAs}): the app is not installed there or the chat has not granted its RSC permission; background reads are paused until the chat sends the bot something`,
+        );
+    } else if (truncated && !read.messages.length) {
         // Nothing came back and a stretch is still unread: this read is failing (refused, offline), so the
         // chat is left alone for a while instead of being asked again every pass ahead of the others.
         const fails = noteGapFailure(deps.store, key, nowMs);
         deps.log?.(
             "WARN",
-            `Reading the missed messages of group chat ${info.name ?? key} failed ${fails} time(s) in a row; trying it again in ${Math.round(gapRetryDelayMs(fails) / 60_000)} min`,
+            `Reading the missed messages of group chat ${info.name ?? key} failed ${fails} time(s) in a row (${read.status === undefined ? "no HTTP answer" : `HTTP ${read.status}`}); trying it again in ${Math.round(gapRetryDelayMs(fails) / 60_000)} min`,
         );
     } else {
         noteGapProgress(deps.store, key);
     }
-    deps.store.updateState(key, (current) => ({ ...current, ...mergeGapCursor(current, cursor) }), "groupChat");
+    deps.store.updateState(
+        key,
+        (current) => ({ ...current, ...mergeGapCursor(current, cursor), ...(refusedAs !== undefined ? { gapReadRefused: refusedAs } : {}) }),
+        "groupChat",
+    );
     return { added: archived.added, missedMentions, truncated, done: !truncated, cursor };
 }
 
@@ -235,11 +277,14 @@ export async function continueGapFill(deps: BackfillDeps, key: string, nowMs = D
 
 /**
  * A group chat whose gap read stopped before its end, so the worker picks one up. A chat whose reads keep
- * failing is skipped until its wait is over, so one broken chat never starves the others.
+ * failing is skipped until its wait is over, so one broken chat never starves the others; one where the
+ * app is not installed or not granted its RSC permission is skipped until it is heard from.
  */
 export function nextGapChat(store: Store, nowMs = Date.now()): string | undefined {
     for (const info of store.listConversations()) {
-        if (info.kind !== "groupChat" || !store.getState(info.key).gapResumeBefore) continue;
+        if (info.kind !== "groupChat") continue;
+        const state = store.getState(info.key);
+        if (!state.gapResumeBefore || state.gapReadRefused !== undefined) continue;
         if (!gapTooSoon(store, info.key, nowMs)) return info.key;
     }
     return undefined;
@@ -259,7 +304,7 @@ export async function backfillGroupChats(
     let added = 0;
     let missedMentions = 0;
     for (const info of deps.store.listConversations()) {
-        if (info.kind !== "groupChat") continue;
+        if (info.kind !== "groupChat" || gapReadsPaused(deps.store, info.key)) continue;
         try {
             // Teams allows one request a second for a chat; between chats the bot still keeps to that.
             if (chats > 0) await sleep(PAGE_DELAY_MS);

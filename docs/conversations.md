@@ -104,6 +104,7 @@ Ngoài lúc được @mention, bot còn đọc bù trong lúc đang chạy. Ph�
 - Khi Teams đã gửi đủ tin, các lần đọc này thường không thêm tin nào; chúng chỉ có việc khi máy tắt, máy vừa ngủ dậy hoặc tunnel vừa đứt.
 - Sau một lần đọc bù lúc @mention bị cắt, vòng nền đi nốt đoạn còn lại — kể cả khi đoạn đó Teams đã gửi đủ, để soi lỗ nằm dưới nó. Mỗi vòng đọc một đoạn (60 giây một vòng), nên một nhóm nhiều tin có thể mất vài phút mới soi hết; đổi lại mốc không bị kẹt và nhóm không bị đọc lại mãi.
 - Nhóm có lần đọc lỗi liên tiếp (Graph từ chối, mất mạng) được tạm để yên: 5 phút, gấp đôi sau mỗi lần, tối đa 1 giờ một lần; các nhóm khác vẫn được đọc.
+- Nhóm mà Graph trả **403 hoặc 404** ngay từ trang đầu (chưa đọc được tin nào) nghĩa là ứng dụng không còn được cài trong nhóm đó, hoặc nhóm chưa cấp quyền RSC (gỡ rồi thêm lại ứng dụng để cấp quyền). Bot ghi một dòng WARN kèm mã HTTP, rồi bỏ qua nhóm này ở mọi lần đọc bù nền, kể cả sau khi khởi động lại. Khi nhóm gửi cho bot bất kỳ activity nào, bot đọc bù nhóm đó lại từ lần khởi động hoặc thức dậy kế tiếp. Các lỗi khác (429, 5xx, mất mạng) vẫn chờ rồi thử lại như trên; dòng WARN của chúng cũng ghi mã HTTP.
 
 Agent cũng có thể tải tin **cũ hơn** tin cũ nhất trong kho của một group chat: route `teams_bot/history` với `load_from_teams: true` và `conversation` (chỉ group chat). Mỗi lần gọi tải tối đa **Messages to fetch from Teams** tin rồi mới tìm. Kết quả có `more_in_teams: true` nếu Teams còn tin cũ hơn.
 
