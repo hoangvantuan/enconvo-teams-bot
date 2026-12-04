@@ -36,6 +36,8 @@ export interface TurnEvent {
     /** Archive id of the message answered, to read it and the reply in the archive. */
     message_id: number;
     agent: string;
+    /** The Enconvo Project the conversation is bound to; its Lead is `agent`. */
+    project?: string;
     /** answered · question (the agent asked something) · failed · stopped · timeout · empty · error (the call itself failed). */
     outcome: string;
     error?: string;

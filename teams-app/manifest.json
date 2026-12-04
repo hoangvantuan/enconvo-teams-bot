@@ -30,6 +30,7 @@
             { "title": "/new", "description": "Start a new conversation with the agent" },
             { "title": "/agents", "description": "List the agents you can use" },
             { "title": "/agent", "description": "Switch agent: /agent <number or name>" },
+            { "title": "/project", "description": "Bind to a Project: /project, /project <number or name>, /project off" },
             { "title": "/status", "description": "Show the agent and conversation state" },
             { "title": "/help", "description": "Show the commands" }
           ]

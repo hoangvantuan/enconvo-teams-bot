@@ -51,7 +51,7 @@
           "name": "allowed_agents",
           "type": "tags",
           "title": "Allowed agents",
-          "description": "Agents people may switch to in Teams with /agent. Leave empty to allow every agent.",
+          "description": "Agents people may switch to in Teams with /agent, and Project Leads that may answer where /project binds a chat. Leave empty to allow every agent.",
           "dataProxy": "im_channels/agent_list_dropdown"
         },
         {

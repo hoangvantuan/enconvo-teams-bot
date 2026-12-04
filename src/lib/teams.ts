@@ -201,9 +201,11 @@ export type BotCommand =
     | { name: "new" }
     | { name: "status" }
     | { name: "agents" }
-    | { name: "agent"; arg: string };
+    | { name: "agent"; arg: string }
+    /** Bare `/project` lists (arg empty), `/project <number|name>` binds, `/project off` unbinds. */
+    | { name: "project"; arg: string };
 
-/** Parses `/help`, `/new`, `/status`, `/agents` and `/agent <number|name>`. */
+/** Parses `/help`, `/new`, `/status`, `/agents`, `/agent <number|name>` and `/project [number|name|off]`. */
 export function parseCommand(text: string): BotCommand | undefined {
     const match = /^\/([a-z]+)(?:\s+([\s\S]+))?$/i.exec(text.trim());
     if (!match) return undefined;
@@ -214,6 +216,7 @@ export function parseCommand(text: string): BotCommand | undefined {
     if (name === "status") return { name: "status" };
     if (name === "agents") return { name: "agents" };
     if (name === "agent") return arg ? { name: "agent", arg } : { name: "agents" };
+    if (name === "project") return { name: "project", arg };
     return undefined;
 }
 

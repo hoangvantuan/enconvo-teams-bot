@@ -14,6 +14,7 @@ import {
     splitMessage,
     threadRootId,
 } from "../src/lib/teams.js";
+import { bindingKey, pickProject } from "../src/lib/projects.js";
 
 const bot = { id: "28:app-id", name: "Kim" };
 
@@ -69,6 +70,37 @@ test("parseCommand knows the bot commands", () => {
     assert.deepEqual(parseCommand("/help"), { name: "help" });
     assert.equal(parseCommand("/unknown"), undefined);
     assert.equal(parseCommand("hello /new"), undefined);
+});
+
+test("parseCommand reads /project bare, with a Project and with off", () => {
+    assert.deepEqual(parseCommand("/project"), { name: "project", arg: "" });
+    assert.deepEqual(parseCommand("/project 2"), { name: "project", arg: "2" });
+    assert.deepEqual(parseCommand("/Project  off "), { name: "project", arg: "off" });
+    assert.deepEqual(parseCommand("/project Teams Bot"), { name: "project", arg: "Teams Bot" });
+});
+
+test("bindingKey gives every thread of a channel the channel's key, and leaves other chats alone", () => {
+    assert.equal(bindingKey("19:chan@thread.tacv2;messageid=1700000000001"), "19:chan@thread.tacv2");
+    assert.equal(bindingKey("19:chan@thread.tacv2;messageid=1700000000002"), "19:chan@thread.tacv2");
+    assert.equal(bindingKey("19:chan@thread.tacv2"), "19:chan@thread.tacv2");
+    assert.equal(bindingKey("19:group@thread.v2"), "19:group@thread.v2");
+});
+
+test("pickProject matches number, exact title, id, then part of the title", () => {
+    const projects = [
+        { id: "e42026ec", title: "enconvo-teams-bot" },
+        { id: "b7", title: "Teams" },
+        { id: "c9", title: "Website" },
+    ];
+    assert.equal(pickProject(projects, "3")?.id, "c9");
+    assert.equal(pickProject(projects, "TEAMS")?.id, "b7", "an exact title wins over a partial one listed first");
+    assert.equal(pickProject(projects, "e42026ec")?.id, "e42026ec");
+    assert.equal(pickProject(projects, "web")?.id, "c9");
+    assert.equal(pickProject(projects, "4"), undefined);
+    assert.equal(pickProject(projects, "zzz"), undefined);
+    assert.equal(pickProject(projects, " "), undefined);
+    assert.equal(pickProject(projects, "1.0"), undefined, "only plain digits are a list number");
+    assert.equal(pickProject(projects, "0x1"), undefined);
 });
 
 test("pickAgent matches number, key, short name and title", () => {
