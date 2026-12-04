@@ -1,16 +1,4 @@
 [[entry]]
-id = 3
-type = "story"
-title = "Agents read Teams file links through Composio; the plugin keeps only links"
-description = "The plugin stops downloading 1:1 files and keeps their link, as it already does in group chats and channels. The teams_bot skill tells agents to read a file link through Composio's OneDrive tools with anh Tuấn's account."
-verify = "A file posted in a 1:1 chat, a group chat and a channel each reaches the agent as a link, and the agent reads its content through Composio."
-hitl = true
-risk = "medium"
-references = ["issue — https://github.com/hoangvantuan/enconvo-teams-bot/issues/12", "issue — https://github.com/hoangvantuan/enconvo-teams-bot/issues/16", "docs — https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/bots-filesv4"]
-notes = ["Decision 2026-12-04 (replaces the certificate plan): agents read Teams files through Composio with anh Tuấn's Microsoft account; the bot may read what he can read, and the files are not sensitive. The plugin keeps only links in every scope.", "Microsoft docs (updated 2026-11-20): downloadUrl without a token gets HTTP 401 from 2027-03-01. The plugin already keeps the link when a download fails, so the change degrades 1:1 files to links even before this ticket ships.", "Images are out of scope: they come from Bot Framework URLs with the bot token, which the Microsoft change does not touch, and they already work in every scope (2026-12-04).", "Spike 2026-12-04: ONE_DRIVE_GET_DRIVE_ITEM_BY_SHARING_URL then ONE_DRIVE_DOWNLOAD_FILE worked for a colleague's OneDrive chat file and for a SharePoint project-site file, both with the plain path link Teams stores. Four older site links failed because the files had been moved (the working link has an Old/ folder).", "Open question: a file moved after it was posted breaks its stored path link; decide during refinement whether the plugin also stores the attachment id or the agent falls back to a search by file name.", "Person step: anh Tuấn confirms the agents that answer on Teams (such as Conan) have Composio's one_drive tools enabled in Enconvo.", "Covers issue #16 too: group chat and channel files are read the same way, so no admin consent for Files.Read.All is needed."]
-refine = true
-
-[[entry]]
 id = 4
 type = "story"
 title = "Docs say Keep messages clears only the plugin's archive"
@@ -20,6 +8,18 @@ hitl = false
 risk = "low"
 references = ["issue — https://github.com/hoangvantuan/enconvo-teams-bot/issues/8"]
 notes = ["The overstated sentence is now at docs/conversations.md:201 (issue text said 172)."]
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Agents read Teams file links through Composio; the plugin keeps only links"
+description = "The plugin stops downloading 1:1 files and keeps their link, as it already does in group chats and channels. The teams_bot skill tells agents to read a file link through Composio's OneDrive tools with anh Tuấn's account."
+verify = "A file posted in a 1:1 chat, a group chat and a channel each reaches the agent as a link, and the agent reads its content through Composio."
+hitl = true
+risk = "medium"
+references = ["issue — https://github.com/hoangvantuan/enconvo-teams-bot/issues/12", "issue — https://github.com/hoangvantuan/enconvo-teams-bot/issues/16", "docs — https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/bots-filesv4"]
+notes = ["Decision 2026-12-04 (replaces the certificate plan): agents read Teams files through Composio with anh Tuấn's Microsoft account; the bot may read what he can read, and the files are not sensitive. The plugin keeps only links in every scope.", "Microsoft docs (updated 2026-11-20): downloadUrl without a token gets HTTP 401 from 2027-03-01. The plugin already keeps the link when a download fails, so the change degrades 1:1 files to links even before this ticket ships.", "Images are out of scope: they come from Bot Framework URLs with the bot token, which the Microsoft change does not touch, and they already work in every scope (2026-12-04).", "Spike 2026-12-04: ONE_DRIVE_GET_DRIVE_ITEM_BY_SHARING_URL then ONE_DRIVE_DOWNLOAD_FILE worked for a colleague's OneDrive chat file and for a SharePoint project-site file, both with the plain path link Teams stores. Four older site links failed because the files had been moved (the working link has an Old/ folder).", "Open question: a file moved after it was posted breaks its stored path link; decide during refinement whether the plugin also stores the attachment id or the agent falls back to a search by file name.", "Person step: anh Tuấn confirms the agents that answer on Teams (such as Conan) have Composio's one_drive tools enabled in Enconvo.", "Covers issue #16 too: group chat and channel files are read the same way, so no admin consent for Files.Read.All is needed.", "Decision 2026-12-04: priority lowered from P1 to P2, since a failed download already keeps the link; the retention docs (entry 4) go first."]
 refine = true
 
 [[entry]]
