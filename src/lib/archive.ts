@@ -5,9 +5,10 @@
 import { NativeAPI } from "@enconvo/api";
 import fs from "fs";
 import path from "path";
+import { type BackfillDeps, fillGapsTick, gapCursorAfter, mergeGapCursor } from "./backfill.js";
 import { DATA_DIR, log } from "./config.js";
 import { type Credentials, downloadAttachment, getTeamChannels, readChatMessages } from "./connector.js";
-import { type ConversationInfo, fuseRankings, type SearchFilters, Store, type StoredFile, type StoredMessage } from "./store.js";
+import { type ConversationInfo, fuseRankings, isoTime, type SearchFilters, Store, type StoredFile, type StoredMessage } from "./store.js";
 import {
     type Activity,
     cleanText,
@@ -21,7 +22,7 @@ import {
 
 // Enconvo's API server outlives plugin updates, and so does whatever is kept on globalThis. Bump the
 // version when Store changes so new code never reuses an instance of the old class.
-const STORE_KEY = "__enconvo_teams_bot_store_v2__";
+const STORE_KEY = "__enconvo_teams_bot_store_v3__";
 const WORKER_KEY = "__enconvo_teams_bot_worker__";
 const MAX_FILE_BYTES = 50 * 1_048_576;
 const CHUNK_MESSAGES = 10;
@@ -90,13 +91,16 @@ async function nameChannel(credentials: Credentials, activity: Activity, info: C
     }
 }
 
-/** Stores an incoming message and its files. */
+/** Stores an incoming message and its files; a repeat delivery keeps what the first one stored. */
 export async function recordIncoming(
     credentials: Credentials,
     activity: Activity,
 ): Promise<{ id: number; info: ConversationInfo; files: StoredFile[] }> {
     const store = getStore();
     const info = await nameChannel(credentials, activity, conversationInfo(activity));
+    // Teams pushing a message the gap read has already archived: same message, so its files are kept
+    // once. (Both paths can run at the same time for one message.)
+    const known = activity.id ? store.findByActivity(activity.id, info.key) : undefined;
     const id = store.addMessage({
         conversation: info,
         activityId: activity.id,
@@ -107,6 +111,7 @@ export async function recordIncoming(
         createdAt: activity.timestamp,
         raw: activity,
     });
+    if (known !== undefined) return { id, info, files: store.getMessages([id])[0]?.files ?? [] };
     const files = await saveAttachments(credentials, activity, id);
     return { id, info, files };
 }
@@ -123,6 +128,7 @@ function safeName(name: string): string {
 async function saveAttachments(credentials: Credentials, activity: Activity, messageId: number): Promise<StoredFile[]> {
     const store = getStore();
     const saved: StoredFile[] = [];
+    const known = new Set(store.fileNames(messageId));
     for (const [index, attachment] of (activity.attachments ?? []).entries()) {
         const type = attachment.contentType ?? "";
         if (type === "text/html" || type.startsWith("application/vnd.microsoft.card")) continue;
@@ -134,6 +140,7 @@ async function saveAttachments(credentials: Credentials, activity: Activity, mes
                   ? attachment.contentUrl
                   : undefined;
         const name = attachment.name || `${type.startsWith("image/") ? "image" : "file"}-${index + 1}${content.fileType ? `.${content.fileType}` : ""}`;
+        if (known.has(name)) continue;
         const file: Omit<StoredFile, "id"> = { messageId, name, contentType: type || undefined, url: attachment.contentUrl };
         if (downloadUrl) {
             try {
@@ -149,6 +156,9 @@ async function saveAttachments(credentials: Credentials, activity: Activity, mes
             }
         }
         if (!file.path && !file.url) continue;
+        // Another delivery of the same message may have kept this file while the download ran.
+        if (store.fileNames(messageId).includes(name)) continue;
+        known.add(name);
         saved.push({ ...file, id: store.addFile(file) });
     }
     return saved;
@@ -180,11 +190,19 @@ export function recordChange(activity: Activity): boolean {
 
 // ---- messages Teams did not send ---------------------------------------
 
-/** Archives messages read through Graph, oldest first; skips those already archived. Answers how many were added. */
-async function archiveFromGraph(credentials: Credentials, info: ConversationInfo, messages: GraphChatMessage[]): Promise<number> {
+/**
+ * Archives messages read through Graph, oldest first; skips those already archived. Answers how many were
+ * added, and how many of those @mention the bot: those are the ones left unanswered.
+ */
+async function archiveFromGraph(
+    credentials: Credentials,
+    info: ConversationInfo,
+    messages: GraphChatMessage[],
+): Promise<{ added: number; mentions: number }> {
     const store = getStore();
     const chatId = info.chatId ?? info.key;
     let added = 0;
+    let mentions = 0;
     const oldestFirst = [...messages].sort((a, b) => Date.parse(a.createdDateTime) - Date.parse(b.createdDateTime));
     for (const message of oldestFirst) {
         if (store.findByActivity(message.id, info.key)) continue;
@@ -192,41 +210,83 @@ async function archiveFromGraph(credentials: Credentials, info: ConversationInfo
         if (!activity) continue;
         await recordIncoming(credentials, activity);
         added++;
+        if (mentionsBot(activity)) mentions++;
     }
-    return added;
+    return { added, mentions };
 }
 
 /**
- * Teams sends a group chat's messages to the bot only when they @mention it. Before such a message is
- * archived, this reads the ones it missed through Graph: newest first, back to the newest message
- * from a person already archived (or `limit` messages in a chat seen for the first time).
+ * Reads a group chat's missed messages through Graph: newest first, back to the last boundary a
+ * complete read reached (or the newest message from a person already archived, as 1.2 did — leaving out
+ * the message being handled, which is archived just before this read, or the read would stop at it), or
+ * `limit` messages in a chat nobody has read yet.
+ *
+ * It is a safety net now that Teams delivers a group chat's messages itself: it catches what arrived while
+ * the bot was off, the Mac slept or the tunnel dropped.
+ *
+ * `truncated` tells the caller that messages may be missing: Graph refused a page, or the limit cut the
+ * read short of the boundary while something new was found. A read that turned up nothing but messages
+ * already archived is not reported as missing — Teams delivered that stretch — but what lies below it is
+ * still unread, so it is left to the background worker, which walks it down to the boundary.
  */
-export async function fillChatGap(credentials: Credentials, activity: Activity, limit: number): Promise<number> {
+export async function fillChatGap(
+    credentials: Credentials,
+    activity: Activity,
+    limit: number,
+): Promise<{ added: number; truncated: boolean }> {
     const info = conversationInfo(activity);
-    if (info.kind !== "groupChat" || limit <= 0) return 0;
-    const stopAt = getStore().newestFromPeopleAt(info.key);
-    const { messages } = await readChatMessages(credentials, info.chatId ?? info.key, { limit, stopAt });
-    return archiveFromGraph(
+    if (info.kind !== "groupChat" || limit <= 0) return { added: 0, truncated: false };
+    const store = getStore();
+    const previous = store.getState(info.key);
+    const stopAt = previous.gapFilledUntil ?? store.newestFromPeopleAt(info.key, activity.id);
+    const read = await readChatMessages(credentials, info.chatId ?? info.key, { limit, stopAt });
+    const archived = await archiveFromGraph(
         credentials,
         info,
-        messages.filter((m) => m.id !== activity.id),
+        read.messages.filter((m) => m.id !== activity.id),
     );
+    const oldestRead = read.messages.map((m) => isoTime(m.createdDateTime)).sort()[0];
+    // The limit cut this read short and nothing in it was new. When the stretch it could not reach
+    // already holds messages, Teams delivered that much while the bot was running, so the agent is not
+    // told anything is missing: Teams sending a chat in full is the normal case, and a warning on every
+    // @mention of a busy chat is noise.
+    const deliveredInFull =
+        read.more && !archived.added && stopAt !== undefined && oldestRead !== undefined && store.countBetween(info.key, stopAt, oldestRead) > 0;
+    const truncated = read.incomplete || (read.more && !deliveredInFull);
+    // A read that stopped short — a refused page, or the limit reached — keeps aiming at the same
+    // boundary and records where the rest is read from. That holds for a stretch Teams delivered too:
+    // delivered there does not mean delivered everywhere, since a tunnel that drops while the bot runs
+    // leaves a hole nobody hands over, and the hole sits below the stretch this read did cover. Only a
+    // complete read moves the boundary up; the background worker reads the rest and moves it then.
+    const cursor = gapCursorAfter(
+        read,
+        { ...previous, gapFilledUntil: stopAt ?? previous.gapFilledUntil },
+        read.more || read.incomplete ? undefined : isoTime(activity.timestamp),
+    );
+    // Never back down: the background pass may have moved the boundary up, or got further down the
+    // stretch, while this read was running.
+    store.updateState(info.key, (state) => ({ ...state, ...mergeGapCursor(state, cursor) }), "groupChat");
+    return { added: archived.added, truncated };
 }
 
-/** Reads up to `limit` group chat messages older than the oldest one archived. */
+/**
+ * Reads up to `limit` group chat messages older than the oldest one archived. `incomplete` says a page
+ * could not be read (Teams refused it, the network dropped), so the caller must not report that nothing
+ * older is left.
+ */
 export async function loadOlderMessages(
     credentials: Credentials,
     conversationKey: string,
     limit: number,
-): Promise<{ added: number; more: boolean }> {
+): Promise<{ added: number; more: boolean; incomplete: boolean }> {
     const store = getStore();
     const info = store.getConversationInfo(conversationKey);
     if (!info || info.kind !== "groupChat") throw new Error("loading older messages from Teams works for group chats only");
-    const { messages, more } = await readChatMessages(credentials, info.chatId ?? info.key, {
+    const { messages, more, incomplete } = await readChatMessages(credentials, info.chatId ?? info.key, {
         limit,
         before: store.oldestAt(info.key),
     });
-    return { added: await archiveFromGraph(credentials, info, messages), more };
+    return { added: (await archiveFromGraph(credentials, info, messages)).added, more, incomplete };
 }
 
 // ---- embeddings ---------------------------------------------------------
@@ -248,20 +308,100 @@ interface WorkerState {
     running: boolean;
     lastPurgeAt: number;
     lastErrorLogAt: number;
+    /** When the last failure of a background gap read was logged; one line an hour is enough. */
+    lastGapErrorLogAt: number;
     retention: { messageDays: number; fileDays: number };
+    /** What the background gap reads use; without credentials the worker only indexes and purges. */
+    options: ArchiveWorkerOptions;
+    /** When the pass before this one ended; unset until the first one. */
+    lastTickAt?: number;
+}
+
+/** What the background worker needs to read the group chat messages Teams never sent. */
+export interface ArchiveWorkerOptions {
+    /** Read from Teams with these; without them nothing is read in the background (the 1.2 way to call this). */
+    credentials?: Credentials;
+    /** The auto-fetch setting: off reads nothing in the background either. */
+    autoFetchGroupContext?: boolean;
+    /** Most messages one background read takes (the fetch_messages setting); 0 reads nothing. */
+    fetchMessages?: number;
+    /** Clock and wait, so the tests and a fake time work. */
+    now?: () => number;
+    sleep?: (ms: number) => Promise<void>;
 }
 
 function workerState(): WorkerState {
     const global = globalThis as Record<string, unknown>;
-    global[WORKER_KEY] ??= { running: false, lastPurgeAt: 0, lastErrorLogAt: 0, retention: { messageDays: 0, fileDays: 0 } };
-    return global[WORKER_KEY] as WorkerState;
+    global[WORKER_KEY] ??= {
+        running: false,
+        lastPurgeAt: 0,
+        lastErrorLogAt: 0,
+        lastGapErrorLogAt: 0,
+        retention: { messageDays: 0, fileDays: 0 },
+        options: {},
+    };
+    const worker = global[WORKER_KEY] as WorkerState;
+    worker.options ??= {};
+    worker.lastGapErrorLogAt ??= 0;
+    return worker;
+}
+
+/**
+ * Reads the group chat messages Teams did not deliver: at startup, after the Mac wakes from sleep, and
+ * one unfinished gap per pass in between. Nothing read this way is answered — it waits in the archive
+ * for the next @mention to see as context, and the log says how many @mentions that left behind.
+ */
+async function fillGapsInBackground(worker: WorkerState, previousTickAt: number | undefined, nowMs: number): Promise<void> {
+    const { credentials, autoFetchGroupContext, fetchMessages, sleep } = worker.options;
+    if (!credentials || !fetchMessages || fetchMessages <= 0) return;
+    const store = getStore();
+    const deps: BackfillDeps = {
+        store,
+        credentials,
+        enabled: autoFetchGroupContext !== false,
+        limit: fetchMessages,
+        archive: (key, messages) => {
+            const info = store.getConversationInfo(key);
+            return info ? archiveFromGraph(credentials, info, messages) : Promise.resolve({ added: 0, mentions: 0 });
+        },
+        sleep,
+        log,
+    };
+    try {
+        const report = await fillGapsTick(deps, previousTickAt, nowMs);
+        const why = report.mode === "wake" ? "while the Mac slept" : "before the bot started";
+        if (report.mode === "startup" || report.mode === "wake") {
+            if (report.added || report.missedMentions) {
+                log(
+                    "INFO",
+                    `Read ${report.added} group chat messages missed ${why} in ${report.chats} chat(s); ` +
+                        `${report.missedMentions} @mention(s) wait for the next turn`,
+                );
+            }
+        } else if (report.continued && (report.added || report.done)) {
+            log(
+                "INFO",
+                `Read ${report.added} older missed group chat messages in ${report.continued}${report.done ? "; the gap is filled" : ""}`,
+            );
+        }
+    } catch (error) {
+        // One line an hour: a chat that keeps failing is reported by its own backoff message, not every pass.
+        const nowMs = worker.options.now?.() ?? Date.now();
+        if (nowMs - worker.lastGapErrorLogAt > 3_600_000) {
+            worker.lastGapErrorLogAt = nowMs;
+            log("WARN", "Reading missed group chat messages in the background failed", error);
+        }
+    }
 }
 
 async function workOnce(): Promise<void> {
     const worker = workerState();
     if (worker.running) return;
     worker.running = true;
+    const nowMs = worker.options.now?.() ?? Date.now();
+    const previousTickAt = worker.lastTickAt;
     try {
+        await fillGapsInBackground(worker, previousTickAt, nowMs);
         const store = getStore();
         store.buildChunks(CHUNK_MESSAGES, CHUNK_CHARS, CHUNK_SETTLE_MS);
         for (let batch = store.unembeddedChunks(16); batch.length; batch = store.unembeddedChunks(16)) {
@@ -284,14 +424,27 @@ async function workOnce(): Promise<void> {
             log("WARN", "Archive background work failed (search by meaning waits; keyword search still works)", error);
         }
     } finally {
+        // When the pass *ended*: a pass slower than the wake threshold must not look like the Mac waking up.
+        worker.lastTickAt = worker.options.now?.() ?? Date.now();
         worker.running = false;
     }
 }
 
-export function startArchiveWorker(retention: { messageDays: number; fileDays: number }): void {
+/**
+ * Starts the background worker: indexes messages for search, applies retention, and reads the group
+ * chat messages Teams never sent (see `fillGapsInBackground`).
+ * The options are optional: without them, as 1.2 called this, the worker only indexes and purges.
+ */
+export function startArchiveWorker(
+    retention: { messageDays: number; fileDays: number },
+    options: ArchiveWorkerOptions = {},
+): void {
     const worker = workerState();
     worker.retention = retention;
+    worker.options = options;
     worker.lastPurgeAt = 0;
+    // Unset, so the first pass reads what was missed while the bot was not running.
+    worker.lastTickAt = undefined;
     if (worker.timer) clearInterval(worker.timer);
     worker.timer = setInterval(() => void workOnce(), WORKER_INTERVAL_MS);
     worker.timer.unref?.();

@@ -60,22 +60,22 @@ Gói ứng dụng Teams là một file zip gồm `manifest.json` và 2 icon. Gó
 
    Lệnh tạo ra file `teams-app-Kim.zip`.
 
-   Mặc định, gói xin hai quyền **RSC** (quyền đọc mọi tin ở nơi có bot, chỉ ở đó, không phải toàn công ty). Nhờ RSC, bot lưu và dùng được cả tin không @mention ([conversations.md](conversations.md)):
+   Mặc định, gói xin hai quyền **RSC** (quyền đọc mọi tin ở nơi có bot, chỉ ở đó, không phải toàn công ty). Nhờ RSC, bot nhận và dùng được cả tin không @mention ([conversations.md](conversations.md)); quyền khai báo trong gói chỉ có hiệu lực ở nơi app được **cài lại** sau khi có quyền và chủ nhóm đồng ý:
 
    | Quyền | Cho phép đọc mọi tin trong |
    |---|---|
    | `ChannelMessage.Read.Group` | Channel của team có bot |
    | `ChatMessage.Read.Chat` | Group chat có bot |
 
-   Thiếu quyền nào thì nơi đó bot chỉ nhận tin @mention nó.
+   Thiếu quyền nào thì nơi đó bot chỉ nhận tin @mention nó. Có quyền trong gói mà app chưa được cài lại ở nơi đó thì cũng vậy: Teams vẫn chỉ gửi tin @mention, và đọc qua Graph bị từ chối (dòng **Đọc mọi tin: không** trong `/status`). Cài lại, hoặc gỡ bot rồi thêm lại và đồng ý quyền, thì Teams gửi mọi tin trong group chat. Đọc bù qua Microsoft Graph khi được @mention và ở nền vẫn giữ, để che tin tới lúc máy tắt, máy ngủ, tunnel đứt và tin có trước khi cài bot.
 2. Tải gói lên Teams:
    - **Lần đầu:** **Apps → Manage your apps → Upload an app → Upload a custom app**, chọn file zip.
    - **Cập nhật** (cùng App ID, ví dụ thêm quyền): **Apps → Manage your apps**, tìm bot, chọn **Update** và tải gói mới. Nhớ đặt `--app-version` cao hơn bản đang cài.
    - Không thấy nút tải lên nghĩa là công ty chặn custom app. Nhờ quản trị viên tải gói lên ở **Teams Admin Center → Teams apps → Manage apps → Upload new app**. Cách này còn giúp cả công ty thấy bot trong mục **Built for your org**, không ai phải tự tải file.
 3. Thêm bot vào nơi cần dùng: mở bot để chat 1-1, hoặc thêm vào group chat hoặc team. Lúc thêm, Teams hỏi cấp quyền đọc tin (RSC): chọn đồng ý.
-   - **Đã thêm bot từ trước khi gói có quyền RSC** (hoặc trước khi gói có thêm quyền mới): nơi đó chưa cấp quyền. Gỡ bot khỏi group chat hoặc team rồi thêm lại.
+   - **Đã thêm bot từ trước khi gói có quyền RSC** (hoặc trước khi gói có thêm quyền mới): nơi đó chưa cấp quyền, nên chỉ nhận tin @mention. Gỡ bot khỏi group chat hoặc team rồi thêm lại — đây cũng là bước làm Teams gửi đủ tin trong group chat.
    - Quyền RSC còn phụ thuộc cài đặt của tổ chức; group chat và team là hai cài đặt riêng. Nếu channel đọc được mọi tin mà group chat không (hoặc ngược lại) dù gói có đủ quyền, nhờ quản trị viên bật cài đặt đồng ý RSC cho loại đó.
-4. Kiểm tra: trong group chat hoặc channel, gõ `@Bot /status`. Dòng **Đọc mọi tin: có** nghĩa là quyền RSC đã được cấp ở đó. Dòng **không** kèm lý do nghĩa là chưa: làm lại bước 3, hoặc nhờ quản trị viên. Dòng này cần **Tenant ID** trong Settings.
+4. Kiểm tra: trong group chat hoặc channel, gõ `@Bot /status`. Dòng **Đọc mọi tin: có** nghĩa là quyền RSC đã được cấp ở đó — điều kiện Microsoft nêu để Teams gửi đủ tin; kiểm lại việc gửi đủ bằng kho tin ([conversations.md](conversations.md#kiểm-một-nhóm-có-đang-nhận-đủ-tin-không)). Dòng **không** kèm lý do nghĩa là chưa: làm lại bước 3, hoặc nhờ quản trị viên. Dòng này cần **Tenant ID** trong Settings.
 
 **Đang dùng gói từ Hermes Agent:** gói của Hermes có thể chỉ có `ChannelMessage.Read.Group`. Tạo gói mới bằng lệnh trên với cùng App ID và tải lên dạng **Update** như bước 2, rồi làm theo bước 3.
 

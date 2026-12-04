@@ -77,19 +77,84 @@ export async function checkMessageAccess(
     }
 }
 
+/** Pause between two reads of a chat: Graph allows one request per second for a chat. */
+export const PAGE_DELAY_MS = 1_000;
+/** Longest wait one retry takes, however long Teams asks for. */
+export const MAX_RETRY_WAIT_MS = 10_000;
+/** How many times one page is tried again after a 429 or a 503. */
+export const MAX_RETRIES_PER_PAGE = 2;
+
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The retry-after header in milliseconds: a number of seconds, or an HTTP date. */
+function retryAfterMs(response: Response): number | undefined {
+    const header = response.headers.get("retry-after")?.trim();
+    if (!header) return undefined;
+    const seconds = Number(header);
+    if (Number.isFinite(seconds)) return Math.max(0, Math.round(seconds * 1000));
+    const at = Date.parse(header);
+    return Number.isNaN(at) ? undefined : Math.max(0, at - Date.now());
+}
+
+interface GraphPage {
+    value?: GraphChatMessage[];
+    "@odata.nextLink"?: string;
+}
+
+/**
+ * Reads one page of messages, waiting as Teams asks (Retry-After) and trying again while it answers 429
+ * or 503. `undefined` means the page stayed unread: the pages read before it still count.
+ */
+async function readPage(url: string, token: string, sleep: (ms: number) => Promise<void>): Promise<GraphPage | undefined> {
+    for (let attempt = 0; attempt <= MAX_RETRIES_PER_PAGE; attempt++) {
+        let response: Response;
+        try {
+            response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+        } catch {
+            return undefined;
+        }
+        const askedToWait = response.status === 429 || response.status === 503;
+        if (!askedToWait) {
+            if (!response.ok) return undefined;
+            try {
+                return (await response.json()) as GraphPage;
+            } catch {
+                return undefined;
+            }
+        }
+        if (attempt === MAX_RETRIES_PER_PAGE) return undefined;
+        const asked = retryAfterMs(response) ?? PAGE_DELAY_MS;
+        await sleep(Math.min(asked, MAX_RETRY_WAIT_MS));
+    }
+    return undefined;
+}
+
+/** What a read of the chat answered, and how much of it is missing. */
+export interface ReadChatMessagesResult {
+    messages: GraphChatMessage[];
+    /** Older messages were left unread because `limit` was reached. */
+    more: boolean;
+    /** Some page could not be read, so `messages` is only part of the chat as far as it was read. */
+    incomplete: boolean;
+}
+
 /**
  * Reads a group chat's messages through Microsoft Graph, newest first, 50 a page, with the bot's own
  * app token (allowed where the RSC permission ChatMessage.Read.Chat was granted).
  * - `before`: only messages sent before this time.
  * - `stopAt`: stop at the first message sent before this time (Graph cannot filter "after").
  * - `limit`: most messages to read. `more` tells whether older messages were left unread.
+ * - `sleep`: how to wait; tests pass one that only records the time asked for.
+ * A page that cannot be read ends the read with `incomplete: true` and the messages read so far,
+ * instead of losing them to a throw.
  */
 export async function readChatMessages(
     credentials: Credentials,
     chatId: string,
-    options: { limit: number; before?: string; stopAt?: string },
-): Promise<{ messages: GraphChatMessage[]; more: boolean }> {
+    options: { limit: number; before?: string; stopAt?: string; sleep?: (ms: number) => Promise<void> },
+): Promise<ReadChatMessagesResult> {
     if (!credentials.tenantId) throw new Error("reading messages from Teams needs the Tenant ID in Settings");
+    const sleep = options.sleep ?? defaultSleep;
     // Written out as Graph documents it ($ kept, spaces as %20).
     let query = "$top=50&$orderby=createdDateTime%20desc";
     if (options.before) query += `&$filter=createdDateTime%20lt%20${new Date(options.before).toISOString()}`;
@@ -97,25 +162,22 @@ export async function readChatMessages(
     const stopAt = options.stopAt ? Date.parse(options.stopAt) : undefined;
     const messages: GraphChatMessage[] = [];
     const token = await getToken(credentials, GRAPH_SCOPE, credentials.tenantId);
+    let page = 0;
     while (url) {
-        const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
-        const body = (await response.json().catch(() => ({}))) as {
-            value?: GraphChatMessage[];
-            "@odata.nextLink"?: string;
-            error?: { code?: string; message?: string };
-        };
-        if (!response.ok) {
-            const reason = [body.error?.code, body.error?.message?.split(".")[0]].filter(Boolean).join(": ");
-            throw new Error(`Graph refused to list the chat's messages: ${reason || `HTTP ${response.status}`}`);
-        }
+        if (page > 0) await sleep(PAGE_DELAY_MS);
+        page++;
+        const body = await readPage(url, token, sleep);
+        if (!body) return { messages, more: false, incomplete: true };
         for (const message of body.value ?? []) {
-            if (stopAt !== undefined && Date.parse(message.createdDateTime) < stopAt) return { messages, more: false };
-            if (messages.length >= options.limit) return { messages, more: true };
+            if (stopAt !== undefined && Date.parse(message.createdDateTime) < stopAt) {
+                return { messages, more: false, incomplete: false };
+            }
+            if (messages.length >= options.limit) return { messages, more: true, incomplete: false };
             messages.push(message);
         }
         url = body["@odata.nextLink"];
     }
-    return { messages, more: false };
+    return { messages, more: false, incomplete: false };
 }
 
 export interface ConversationRef {

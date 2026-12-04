@@ -1,8 +1,18 @@
 # Changelog
 
+## 1.3.0 — 2026-12-04
+
+- **Group chat: Teams gửi cả tin không @mention.** Gói đã khai báo `ChatMessage.Read.Chat` từ trước; điều còn thiếu là app phải được cài lại (hoặc gỡ rồi thêm lại) trong đúng nhóm và chủ nhóm đồng ý quyền, đúng điều kiện Microsoft nêu. Sau khi tạo lại app ngày 2026-12-04, tin không @mention vào kho ngay khi gửi. Đọc bù qua Microsoft Graph (khi @mention và ở nền) giữ nguyên, giờ là lưới an toàn cho tin tới lúc máy tắt, máy ngủ, tunnel đứt và tin có trước khi cài bot. Tài liệu sửa lại theo hành vi này.
+- **Đọc bù tin group chat ở nền.** Ngoài lúc được @mention, bot tự đọc các tin nó bỏ lỡ qua Microsoft Graph: khi bot khởi động, khi máy vừa thức dậy, và phần còn lại của khoảng trống dài hơn một lần đọc, kể cả đoạn vừa đọc dở lúc @mention (mỗi 60 giây một đoạn). Tin đọc bù chỉ vào kho; bot không trả lời các @mention bị lỡ và không gửi gì vào Teams. Nhóm có lần đọc lỗi liên tiếp được tạm để yên 5 phút, gấp đôi sau mỗi lần, tối đa 1 giờ một lần, để nhóm khác vẫn được đọc. Cần Tenant ID.
+- **Setting mới Auto-fetch group chat context** (mặc định bật): tắt thì bot không đọc bù tin group chat, cả lúc được @mention lẫn ở nền; agent chỉ thấy những tin Teams gửi tới. Agent vẫn tải được tin cũ hơn khi tìm bằng `load_from_teams: true`, vì đường đó chỉ do **Messages to fetch from Teams** quyết định.
+- **Messages to fetch from Teams** giờ là số tin tối đa **mỗi lần** đọc (tối đa 200; 0 = không đọc), dùng cho cả đọc bù lẫn tải tin cũ khi tìm.
+- **Tìm lịch sử chỉ trong cuộc trò chuyện hiện tại:** route `teams_bot/history` bắt buộc `conversation`, trả `mode: "refused"` kèm `note` khi thiếu hoặc khi tên khớp nhiều cuộc trò chuyện; `around_id` phải là tin của chính cuộc trò chuyện đó. Đây là chặn mềm: agent vẫn truyền được key của cuộc trò chuyện khác.
+- **Prompt rõ hơn:** khối tin chưa thấy và khối tóm tắt chat cũ được bọc trong dấu rào riêng và ghi rõ là dữ liệu tham khảo, không phải chỉ dẫn. Mở chat mới do hết giờ idle, do chat cũ không còn hoặc do `/agent` thì agent được đưa lại khoảng 4.000 ký tự tin gần nhất, gồm cả lời bot; `/new` thì không. Khi còn tin chưa đưa vào prompt, agent được báo và biết tìm bằng `teams_bot/history`; lần đọc bù chỉ gặp lại tin đã có trong kho thì không báo thiếu.
+- **Câu hỏi mở trong group chat:** câu trả lời đi kèm tên người viết và các tin bot chưa thấy; nếu người khác trả lời, agent được nhắc đó không phải người được hỏi; bot chỉ chọn theo số khi tin chỉ gồm đúng một con số. `/status` và các lệnh không còn chờ đọc tin từ Teams trước khi trả lời.
+
 ## 1.2.0 — 2026-12-04
 
-- **Group chat: đọc tin bỏ lỡ khi được @mention.** Teams chỉ gửi cho bot tin @mention trong group chat, dù quyền RSC đã được cấp. Mỗi khi được @mention, bot đọc qua Microsoft Graph các tin nó chưa có (tới tin gần nhất của một người đã có trong kho) và lưu lại, nên agent thấy được cả các tin không @mention. Setting mới **Messages to fetch from Teams** (mặc định 50, 0 = tắt). Cần Tenant ID.
+- **Group chat: đọc tin bỏ lỡ khi được @mention.** Lúc đó Teams chỉ gửi cho bot tin @mention trong group chat, dù quyền RSC đã khai báo trong gói (xem 1.3.0: cài lại app thì Teams gửi đủ tin). Mỗi khi được @mention, bot đọc qua Microsoft Graph các tin nó chưa có (tới tin gần nhất của một người đã có trong kho) và lưu lại, nên agent thấy được cả các tin không @mention. Setting mới **Messages to fetch from Teams** (mặc định 50, 0 = tắt). Cần Tenant ID.
 - **Tải tin cũ hơn khi tìm:** route `teams_bot/history` có `load_from_teams` để agent tải tin group chat cũ hơn những gì kho đang có, rồi tìm; kết quả có `more_in_teams`.
 - **Thứ tự theo giờ gửi:** `history` khi duyệt và khi xem quanh một tin (`around_id`) sắp theo giờ gửi, vì tin đọc bù được lưu sau. Giờ trong kho được đưa về một dạng (mili giây, UTC); kho của 1.1 được chuyển tự động khi mở.
 

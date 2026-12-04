@@ -6,6 +6,12 @@ import path from "path";
 /** The command that holds the bot's settings. */
 export const SETTINGS_COMMAND_KEY = "teams_bot|teams_bot";
 
+/** Most messages the bot reads from Teams at one time, whatever the setting says. */
+export const MAX_FETCH_MESSAGES = 200;
+
+/** Messages read when the setting leaves no number, as it did before 1.3.0. */
+export const DEFAULT_FETCH_MESSAGES = 50;
+
 export const DATA_DIR = path.join(os.homedir(), ".config", "enconvo", "teams_bot");
 export const LOG_FILE = path.join(os.homedir(), ".cache", "enconvo", "logs", "teams_bot.log");
 
@@ -27,7 +33,9 @@ export interface BotConfig {
     allowedAgents: string[];
     /** In group chats and channels, answer only when the bot is @mentioned. */
     requireMention: boolean;
-    /** Most messages read from Teams at once: missed group chat messages on an @mention, or older ones for a search. 0 turns it off. */
+    /** Fill in the group chat messages the bot missed on an @mention. Off means the agent gets only the messages Teams sent it. */
+    autoFetchGroupContext: boolean;
+    /** Most messages read from Teams at once: the missed group chat messages on an @mention, or older ones a search loads. 0 reads none. */
     fetchMessages: number;
     /** Days to keep archived messages; 0 keeps them for good. */
     messageRetentionDays: number;
@@ -52,6 +60,11 @@ export async function loadConfig(): Promise<BotConfig> {
         commandKey: SETTINGS_COMMAND_KEY,
         decrypt: true,
     })) as Record<string, unknown>;
+    return configFrom(raw);
+}
+
+/** Reads the stored settings into a BotConfig; a setting saved by an older version keeps its old meaning. */
+export function configFrom(raw: Record<string, unknown>): BotConfig {
     const port = Number(raw.port);
     const remotePort = Number(raw.tunnel_remote_port);
     const days = (value: unknown, fallback: number) => {
@@ -59,7 +72,7 @@ export async function loadConfig(): Promise<BotConfig> {
         return Number.isFinite(n) && n > 0 ? Math.round(n) : n === 0 ? 0 : fallback;
     };
     const idleHours = Number(raw.session_idle_hours ?? 0);
-    const fetchMessages = Number(raw.fetch_messages ?? 50);
+    const fetchMessages = Number(raw.fetch_messages ?? DEFAULT_FETCH_MESSAGES);
     return {
         enabled: raw.enabled === true || raw.enabled === "true",
         appId: str(raw.app_id),
@@ -77,7 +90,11 @@ export async function loadConfig(): Promise<BotConfig> {
         publicUrl: str(raw.public_url).replace(/\/+$/, "").replace(/\/api\/messages$/, ""),
         allowedAgents: list(raw.allowed_agents),
         requireMention: raw.require_mention !== false && raw.require_mention !== "false",
-        fetchMessages: Number.isFinite(fetchMessages) && fetchMessages > 0 ? Math.min(Math.round(fetchMessages), 1000) : 0,
+        autoFetchGroupContext: raw.auto_fetch_group_context !== false && raw.auto_fetch_group_context !== "false",
+        fetchMessages:
+            Number.isFinite(fetchMessages) && fetchMessages > 0
+                ? Math.min(Math.round(fetchMessages), MAX_FETCH_MESSAGES)
+                : 0,
         messageRetentionDays: days(raw.message_retention_days, 0),
         fileRetentionDays: days(raw.file_retention_days, 90),
         sessionIdleHours: Number.isFinite(idleHours) && idleHours > 0 ? idleHours : 0,

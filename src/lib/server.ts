@@ -1,14 +1,15 @@
 import { randomUUID } from "crypto";
 import http from "http";
-import { chooseAgent, getConversation, listAgents, resetSession, runTurn } from "./agent.js";
-import { closeStore, fillChatGap, getStore, recordChange, recordIncoming, recordReply, startArchiveWorker, stopArchiveWorker } from "./archive.js";
+import { chooseAgent, getConversation, listAgents, type NewChatReason, planTurn, resetSession, runTurn, store } from "./agent.js";
+import { closeStore, fillChatGap, recordChange, recordIncoming, recordReply, startArchiveWorker, stopArchiveWorker } from "./archive.js";
 import { AuthError, verifyBotFrameworkToken } from "./auth.js";
 import { type BotConfig, loadConfig, log, missingSettings } from "./config.js";
 import { checkMessageAccess, type ConversationRef, type Credentials, getBotToken, sendText, sendTyping } from "./connector.js";
-import type { ConversationInfo } from "./store.js";
+import type { ConversationInfo, StoredMessage } from "./store.js";
 import {
     type Activity,
     type BotCommand,
+    type ContextMessage,
     type ConversationKind,
     cleanText,
     composePrompt,
@@ -31,6 +32,8 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const TYPING_INTERVAL_MS = 3000;
 /** How much unseen conversation the agent gets with a mention; older messages it searches for. */
 const CONTEXT_MAX_CHARS = 8000;
+/** How much of the earlier chat a new agent chat is given back, so "as we said" still means something. */
+const RECAP_MAX_CHARS = 4000;
 const CONTEXT_MAX_FILES = 10;
 /** What the agent reads when someone @mentions the bot without writing anything else. */
 const MENTION_ONLY =
@@ -56,6 +59,8 @@ interface BotState {
     queues: Map<string, Promise<void>>;
     /** Replaces the Teams connector in tests. */
     transport?: Transport;
+    /** Replaces what a turn writes to the archive in tests. */
+    deps?: BotDeps;
 }
 
 export interface Transport {
@@ -66,6 +71,18 @@ export interface Transport {
 /** Routes outgoing Teams messages elsewhere (tests); undefined restores the real connector. */
 export function setTransport(transport: Transport | undefined): void {
     state.transport = transport;
+}
+
+/** What a turn records and reads in the archive; tests replace it so they need no Teams or archive. */
+export interface BotDeps {
+    recordIncoming?: typeof recordIncoming;
+    recordReply?: typeof recordReply;
+    fillChatGap?: typeof fillChatGap;
+}
+
+/** Routes the archive calls elsewhere (tests); undefined restores the real ones. */
+export function setDeps(deps: BotDeps | undefined): void {
+    state.deps = deps;
 }
 
 const GLOBAL_KEY = "__enconvo_teams_bot__";
@@ -173,8 +190,8 @@ async function runCommand(
                 `**Cuộc trò chuyện:** ${conversation.sessionId ? `đang tiếp tục (lần cuối ${conversation.lastActiveAt ?? "?"})` : "chưa bắt đầu"}`,
             ];
             if (config.sessionIdleHours) lines.push(`**Tự bắt đầu lại:** sau ${config.sessionIdleHours} giờ không dùng`);
-            const store = getStore();
-            lines.push(`**Tin đã lưu:** ${store.countMessages(key)} tin ở đây, ${store.countMessages()} tin tất cả`);
+            const archive = store();
+            lines.push(`**Tin đã lưu:** ${archive.countMessages(key)} tin ở đây, ${archive.countMessages()} tin tất cả`);
             const access = await checkAccess?.();
             if (access) lines.push(access);
             return lines.join("\n\n");
@@ -195,6 +212,39 @@ async function runCommand(
     }
 }
 
+/**
+ * Whether this message makes the bot read what it missed from Teams: a group chat @mention, with
+ * the switch on, a read limit above 0 and the Tenant ID the read needs. It runs whether or not Teams
+ * delivered the message itself: the read covers what arrived while the bot was not listening.
+ * Nothing here runs for a
+ * command or a refused user: the caller checks those first, so `/status` and company never wait on
+ * Graph. Without the Tenant ID every read would be refused, so the message is answered without one
+ * rather than with a note saying messages may be missing.
+ */
+export function shouldFillGap(config: BotConfig, kind: ConversationKind, activity: Activity): boolean {
+    return (
+        kind === "groupChat" &&
+        Boolean(config.tenantId) &&
+        config.autoFetchGroupContext &&
+        config.fetchMessages > 0 &&
+        mentionsBot(activity)
+    );
+}
+
+/** A line telling the agent what it was not given, and how to look it up. */
+function missingNote(key: string, what: string): string {
+    return `[Note: ${what} Search with the Local API route teams_bot/history, passing "conversation": "${key}".]`;
+}
+
+/** A message on an archived message, in the shape the prompt takes. */
+function toContextMessage(message: StoredMessage): ContextMessage {
+    return {
+        from: message.senderName,
+        text: message.text,
+        files: message.files?.map((file) => ({ name: file.name, url: file.url })),
+    };
+}
+
 export async function handleMessage(config: BotConfig, activity: Activity): Promise<void> {
     const credentials = credentialsOf(config);
     const { sendText, sendTyping } = state.transport ?? defaultTransport;
@@ -211,21 +261,16 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
         return;
     }
 
-    // Teams sent this group chat message only because it @mentions the bot: first archive the ones it missed.
-    if (kind === "groupChat" && config.fetchMessages > 0 && mentionsBot(activity)) {
-        try {
-            const added = await fillChatGap(credentials, activity, config.fetchMessages);
-            if (added) log("INFO", `Read ${added} missed group chat messages from Teams`);
-        } catch (error) {
-            log("WARN", "Reading missed group chat messages from Teams failed", error);
-        }
-    }
-
     // Every message is archived, whether or not the bot answers it.
-    const { id: messageId, info, files } = await recordIncoming(credentials, activity);
+    const deps = state.deps ?? {};
+    const record = deps.recordIncoming ?? recordIncoming;
+    const saveReply = deps.recordReply ?? recordReply;
+    const readGap = deps.fillChatGap ?? fillChatGap;
+    const archive = store();
+    const { id: messageId, info, files } = await record(credentials, activity);
     const reply = async (text: string) => {
         const ids = await sendText(credentials, ref, text);
-        recordReply(info, ids, botName, text);
+        saveReply(info, ids, botName, text);
     };
 
     const text = cleanText(activity);
@@ -265,36 +310,94 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
     };
     void keepTyping();
 
+    // A group chat message that @mentions the bot: read what this chat got while the bot was not
+    // listening. Teams delivers every message of a group chat once the app has the RSC grant and was
+    // installed in that chat again; where it still sends only the messages that @mention the bot, this
+    // read is what brings in the rest. It is a safety net either way, for the messages that arrived
+    // while the bot was off, asleep, or cut off by its tunnel.
+    // Only now, so a command or a refused message never waits on Graph, and the person sees typing first.
+    let gapNote: string | undefined;
+    if (shouldFillGap(config, kind, activity)) {
+        try {
+            const gap = await readGap(credentials, activity, config.fetchMessages);
+            if (gap.added) log("INFO", `Read ${gap.added} missed group chat messages from Teams`);
+            if (gap.truncated) {
+                gapNote = missingNote(key, "some older messages of this chat were not read (the read limit, or Teams refused).");
+            }
+        } catch (error) {
+            log("WARN", "Reading missed group chat messages from Teams failed", error);
+            gapNote = missingNote(key, "reading what this chat got while the bot was away failed, so messages may be missing.");
+        }
+    }
+
     let answer: string;
     try {
         const conversation = getConversation(key);
         const agent = effectiveAgent(config, conversation.chosenAgent);
         // 1:1 chats have one speaker, so there is nothing unseen to add.
-        const context =
-            kind === "personal" ? [] : getStore().contextSince(key, conversation.contextFromId, messageId, CONTEXT_MAX_CHARS);
-        const filePaths = [...context.flatMap((m) => m.files ?? []), ...files]
+        const window = kind === "personal" ? undefined : archive.contextSince(key, conversation.contextFromId, messageId, CONTEXT_MAX_CHARS);
+        const unseen: StoredMessage[] = window ?? [];
+        const skipped = window?.skipped ?? 0;
+        const notes: string[] = [];
+        if (gapNote) notes.push(gapNote);
+        if (skipped) {
+            notes.push(missingNote(key, `${skipped} earlier message${skipped === 1 ? "" : "s"} did not fit in this prompt.`));
+        }
+        const plan = planTurn(conversation, {
+            agent,
+            idleHours: config.sessionIdleHours,
+            text,
+            hasFiles: files.length > 0,
+            hasUnseen: unseen.length > 0,
+            senderId: userId,
+            senderName: userName,
+        });
+        // What only makes sense in the chat that is being continued: a new chat never asked anyone
+        // anything, so the note saying who else wrote goes with the continued chat alone.
+        const turnNotes = [...notes];
+        if (plan.fromSomeoneElse) {
+            turnNotes.push(`[Note: ${plan.fromSomeoneElse} is not the person you asked; this may not answer your question.]`);
+        }
+
+        const filePaths = [...unseen.flatMap((m) => m.files ?? []), ...files]
             .map((f) => f.path)
             .filter((p): p is string => Boolean(p))
             .slice(-CONTEXT_MAX_FILES);
-        const link = getStore().getMessages([messageId])[0]?.link;
-        const prompt = composePrompt(
-            kind,
-            userName,
-            [said, files.length ? `[files: ${files.map((f) => f.name).join(", ")}]` : "", link ? `(Teams link: ${link})` : ""]
-                .filter(Boolean)
-                .join(" "),
-            context.map((m) => ({ from: m.senderName, text: m.text, files: m.files?.map((f) => f.name) })),
-        );
+        const link = archive.getMessages([messageId])[0]?.link;
+        const body = [
+            said,
+            files.length ? `[files: ${files.map((f) => (f.url ? `${f.name} (${f.url})` : f.name)).join(", ")}]` : "",
+            link ? `(Teams link: ${link})` : "",
+        ]
+            .filter(Boolean)
+            .join(" ");
+        let recap: ContextMessage[] | undefined;
+        // The recap stops where the unseen messages begin, so no message reaches the agent twice.
+        const renderPrompt = (withRecap: boolean, promptNotes: string[]) =>
+            composePrompt(kind, userName, body, unseen.map(toContextMessage), {
+                recap: withRecap
+                    ? (recap ??= archive
+                          .recentMessages(key, conversation.contextFromId, messageId, RECAP_MAX_CHARS)
+                          .map(toContextMessage))
+                    : [],
+                notes: promptNotes,
+            });
         answer = await runTurn({
             key,
             agent,
-            prompt,
-            text: said,
+            prompt: renderPrompt(plan.recap, plan.sessionId ? turnNotes : notes),
+            text,
             title: `Teams · ${info.name || activity.conversation?.name || userName}`,
             instructions: conversationInstructions(activity, userName),
             idleHours: config.sessionIdleHours,
             files: filePaths,
             messageId,
+            senderId: userId,
+            senderName: userName,
+            hasFiles: files.length > 0,
+            hasUnseen: unseen.length > 0,
+            hasNotes: turnNotes.length > 0,
+            newChatPrompt: (reason: NewChatReason) => renderPrompt(reason !== "new", notes),
         });
     } catch (error) {
         recordError("Agent turn failed", error);
@@ -426,7 +529,16 @@ export async function startBot(): Promise<BotStatus> {
         lastError: undefined,
     };
     if (config.tunnelHost) startTunnel(config.tunnelHost, config.tunnelRemotePort, config.port);
-    startArchiveWorker({ messageDays: config.messageRetentionDays, fileDays: config.fileRetentionDays });
+    // The worker also reads what Teams never sent, which needs the Tenant ID: without it Graph refuses
+    // every read, so handing it nothing keeps such a setup from failing a read every minute.
+    startArchiveWorker(
+        { messageDays: config.messageRetentionDays, fileDays: config.fileRetentionDays },
+        {
+            ...(config.tenantId ? { credentials: credentialsOf(config) } : {}),
+            autoFetchGroupContext: config.autoFetchGroupContext,
+            fetchMessages: config.fetchMessages,
+        },
+    );
     log("INFO", `Teams bot listening on ${config.host}:${config.port}, default agent ${config.boundAgent}`);
     if (!config.allowedUsers.length) {
         log("WARN", "Allowed users is empty: the bot will refuse every message");

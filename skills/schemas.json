@@ -25,7 +25,7 @@
   {
     "name": "history",
     "title": "history",
-    "description": "Searches every Microsoft Teams message the Teams bot has seen (messages in its chats and channels, its own replies, and the files on them), by keyword and by meaning. In group chats it can also load older messages from Teams first. Each result has the message id, conversation, sender, time, text, files (local path or link) and a Teams link to cite.",
+    "description": "Searches the Microsoft Teams messages of ONE conversation (the key the bot gave the agent in its instructions) by keyword and by meaning: the messages in it, the bot's own replies, and the files on them. In group chats it can also load older messages from Teams first. Each result has the message id, conversation, sender, time, text, files (local path or link) and a Teams link to cite. `conversation` is required: without it, or when it names no conversation or several, the route answers `mode: \"refused\"` with a `note` and no results, and searches nothing.",
     "routePath": "teams_bot/history",
     "parameters": {
       "type": "object",
