@@ -88,7 +88,7 @@ Reaction trên câu trả lời của bot: nối `message_activity_id` với `me
 
 `server.ts` có `setTransport()`, dùng để thay phần gửi tin về Teams, và `handleMessage()` được export. Một route tạm (không commit) có thể gọi `handleMessage(config, activity)` với activity giả rồi gom các câu trả lời. Cách này kiểm tra được lệnh `/…`, quyền người dùng, @mention, ngữ cảnh chờ và lời gọi agent thật, mà không cần App Secret. Bản 1.0.0 đã được thử theo cách này.
 
-Từ 1.3.0, bộ kiểm thử dùng thêm các seam cùng kiểu, mặc định vô hiệu nên không đổi hành vi thật: `setDeps()` (thay chỗ lưu tin và `fillChatGap`), `setStoreProvider()` (kho SQLite ở thư mục tạm), `setAgentRouteCaller()` (thay route `agent/call`). Nhờ vậy `test/flow.test.ts` chạy `handleMessage` thật cho cả luồng: câu hỏi mở, recap, đọc bù, rào prompt. Phần đọc Graph thay được bằng cách gán `globalThis.fetch` bằng hàm giả trong test (dùng ở `test/store.test.ts`, `test/backfill.test.ts`, `test/connector.test.ts`).
+Từ 1.3.0, bộ kiểm thử dùng thêm các seam cùng kiểu, mặc định vô hiệu nên không đổi hành vi thật: `setDeps()` (thay chỗ lưu tin và `fillChatGap`), `setStoreProvider()` (kho SQLite ở thư mục tạm), `setAgentRouteCaller()` (thay các route Enconvo: `agent/call` và ba route Project trong `src/lib/projects.ts`; seam nằm ở `src/lib/routes.ts`). Nhờ vậy `test/flow.test.ts` chạy `handleMessage` thật cho cả luồng: câu hỏi mở, recap, đọc bù, rào prompt. Phần đọc Graph thay được bằng cách gán `globalThis.fetch` bằng hàm giả trong test (dùng ở `test/store.test.ts`, `test/backfill.test.ts`, `test/connector.test.ts`).
 
 ## Phát hành
 

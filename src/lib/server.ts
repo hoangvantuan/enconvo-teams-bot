@@ -6,7 +6,8 @@ import { AuthError, verifyBotFrameworkToken } from "./auth.js";
 import { type BotConfig, loadConfig, log, missingSettings } from "./config.js";
 import { recordEvent, shortError } from "./events.js";
 import { checkMessageAccess, type ConversationRef, type Credentials, getBotToken, sendText, sendTyping } from "./connector.js";
-import type { ConversationInfo, StoredMessage } from "./store.js";
+import { bindingKey, findProject, listProjects, pickProject, projectLead } from "./projects.js";
+import type { Binding, ConversationInfo, StoredMessage } from "./store.js";
 import {
     type Activity,
     type BotCommand,
@@ -134,6 +135,7 @@ const HELP_TEXT = [
     "- `/new` — bắt đầu cuộc trò chuyện mới với agent",
     "- `/agents` — xem các agent có thể dùng",
     "- `/agent <số hoặc tên>` — chuyển agent cho cuộc trò chuyện này",
+    "- `/project` — xem các Project; `/project <số hoặc tên>` gắn group chat hoặc cả channel vào Project để Lead của Project trả lời; `/project off` gỡ gắn",
     "- `/status` — agent đang dùng và trạng thái cuộc trò chuyện",
     "- `/help` — xem lại danh sách này",
 ].join("\n");
@@ -143,6 +145,69 @@ const KIND_LABEL: Record<ConversationKind, string> = {
     groupChat: "group chat",
     channel: "thread trong channel",
 };
+
+const PERSONAL_PROJECT = "Chỉ gắn được Project trong group chat và channel.";
+
+function brokenBinding(binding: Binding): string {
+    return `⚠️ Project đã gắn (**${binding.projectName}**) không còn hoặc đã lưu trữ. Gỡ gắn bằng \`/project off\`.`;
+}
+
+function noLead(title: string): string {
+    return `⚠️ Project **${title}** chưa có Lead, hoặc Enconvo không cho biết Lead.`;
+}
+
+/** Whether Allowed agents lets this Lead answer: an empty list allows every agent, as for `/agent`. */
+function leadAllowed(config: BotConfig, lead: string): boolean {
+    return !config.allowedAgents.length || config.allowedAgents.includes(lead);
+}
+
+function leadNotAllowed(title: string, lead: string): string {
+    return `⚠️ Lead của Project **${title}** (\`${lead}\`) không nằm trong **Allowed agents**, nên bot không dùng nó. Thêm agent này vào Allowed agents trong Settings của Teams Bot, hoặc gỡ gắn bằng \`/project off\`.`;
+}
+
+/** A turn the bot refuses before any agent is called; its message is the reply. */
+class TurnRefused extends Error {}
+
+/** The Project binding this conversation reads: a group chat's own, or its channel's. 1:1 chats have none. */
+function bindingOf(key: string, kind: ConversationKind): Binding | undefined {
+    return kind === "personal" ? undefined : store().getBinding(bindingKey(key));
+}
+
+/** `/project`: list, bind (`<number|name>`) or unbind (`off`) this group chat or whole channel. */
+async function projectCommand(
+    config: BotConfig,
+    arg: string,
+    key: string,
+    kind: ConversationKind,
+    userId: string,
+): Promise<string> {
+    if (kind === "personal") return PERSONAL_PROJECT;
+    const archive = store();
+    const where = bindingKey(key);
+    const binding = archive.getBinding(where);
+    if (!arg) {
+        const projects = await listProjects();
+        const lines = projects.map((p, i) => `${i + 1}. ${p.title}${p.id === binding?.projectId ? " ✅" : ""}`);
+        return [
+            "**Project có thể gắn**",
+            lines.length ? lines.join("\n") : "Enconvo chưa có Project nào.",
+            binding ? `Đang gắn: **${binding.projectName}**.` : "Nơi này chưa gắn Project nào.",
+            "Gắn: `/project <số hoặc tên>` · Gỡ gắn: `/project off`",
+        ].join("\n\n");
+    }
+    if (arg.toLowerCase() === "off") {
+        if (!archive.removeBinding(where)) return "Nơi này chưa gắn Project nào.";
+        return `🔓 Đã gỡ gắn Project **${binding?.projectName ?? "?"}**. Từ tin tiếp theo, agent của cuộc trò chuyện này trả lời, trong chat mới kèm tóm tắt.`;
+    }
+    const picked = pickProject(await listProjects(), arg);
+    if (!picked) return `Không có Project nào khớp "${arg}". Gõ \`/project\` để xem danh sách.`;
+    const lead = await projectLead(picked.id);
+    if (!lead) return noLead(picked.title);
+    if (!leadAllowed(config, lead)) return leadNotAllowed(picked.title, lead);
+    archive.setBinding(where, { kind, projectId: picked.id, projectName: picked.title, boundBy: userId || undefined });
+    const scope = kind === "channel" ? "cả channel này (mọi thread)" : "group chat này";
+    return `🔗 Đã gắn ${scope} vào Project **${picked.title}**. Từ tin tiếp theo, Lead của Project trả lời ở đây, trong chat mới kèm tóm tắt.`;
+}
 
 function effectiveAgent(config: BotConfig, chosen: string | undefined): string {
     if (chosen && (!config.allowedAgents.length || config.allowedAgents.includes(chosen))) return chosen;
@@ -174,10 +239,12 @@ async function runCommand(
     config: BotConfig,
     key: string,
     kind: ConversationKind,
+    userId: string,
     checkAccess?: () => Promise<string | undefined>,
 ): Promise<string> {
     const conversation = getConversation(key);
     const current = effectiveAgent(config, conversation.chosenAgent);
+    const binding = bindingOf(key, kind);
     switch (command.name) {
         case "help":
             return HELP_TEXT;
@@ -185,10 +252,19 @@ async function runCommand(
             resetSession(key);
             return "🆕 Đã bắt đầu cuộc trò chuyện mới.";
         case "status": {
+            // A chat saved in another Project (or outside one) is not continued: binding or unbinding
+            // makes the next message open a new chat, so it must not read as continuing.
+            const chatLine = !conversation.sessionId
+                ? "chưa bắt đầu"
+                : conversation.projectId !== binding?.projectId
+                  ? "tin tiếp theo mở chat mới"
+                  : `đang tiếp tục (lần cuối ${conversation.lastActiveAt ?? "?"})`;
             const lines = [
-                `**Agent:** ${await agentTitle(current)}${conversation.chosenAgent ? "" : " (mặc định)"}`,
+                ...(binding
+                    ? [`**Project:** ${binding.projectName}`, "**Agent:** Lead của Project trả lời ở đây (`/project off` để gỡ gắn)"]
+                    : [`**Agent:** ${await agentTitle(current)}${conversation.chosenAgent ? "" : " (mặc định)"}`]),
                 `**Nơi chat:** ${KIND_LABEL[kind]}`,
-                `**Cuộc trò chuyện:** ${conversation.sessionId ? `đang tiếp tục (lần cuối ${conversation.lastActiveAt ?? "?"})` : "chưa bắt đầu"}`,
+                `**Cuộc trò chuyện:** ${chatLine}`,
             ];
             if (config.sessionIdleHours) lines.push(`**Tự bắt đầu lại:** sau ${config.sessionIdleHours} giờ không dùng`);
             const archive = store();
@@ -204,12 +280,17 @@ async function runCommand(
             return `**Agent có thể dùng**\n\n${lines.join("\n")}\n\nChuyển agent: \`/agent <số hoặc tên>\``;
         }
         case "agent": {
+            if (binding) {
+                return `Nơi này đã gắn vào Project **${binding.projectName}**: Lead của Project trả lời ở đây. Gõ \`/project off\` để gỡ gắn rồi chọn agent lại.`;
+            }
             const options = await listAgents(config.allowedAgents);
             const picked = pickAgent(options, command.arg);
             if (!picked) return `Không tìm thấy agent "${command.arg}". Gõ \`/agents\` để xem danh sách.`;
             chooseAgent(key, picked.value === config.boundAgent ? undefined : picked.value);
             return `🔀 Đã chuyển sang **${picked.title}**. Tin tiếp theo bắt đầu cuộc trò chuyện mới với agent này.`;
         }
+        case "project":
+            return projectCommand(config, command.arg, key, kind, userId);
     }
 }
 
@@ -312,7 +393,7 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
         let answer: string;
         let ok = true;
         try {
-            answer = await runCommand(command, config, key, kind, () => describeMessageAccess(credentials, info));
+            answer = await runCommand(command, config, key, kind, userId, () => describeMessageAccess(credentials, info));
         } catch (error) {
             ok = false;
             recordError(`Command /${command.name} failed`, error);
@@ -371,6 +452,7 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
 
     let answer: string;
     let agentId = "";
+    let projectId: string | undefined;
     let report: TurnReport | undefined;
     let callError: string | undefined;
     let unseenCount = 0;
@@ -381,7 +463,19 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
     let recapMessages: () => number | undefined = () => undefined;
     try {
         const conversation = getConversation(key);
-        const agent = effectiveAgent(config, conversation.chosenAgent);
+        let agent = effectiveAgent(config, conversation.chosenAgent);
+        // A bound conversation is answered by its Project's Lead alone, looked up each turn so an
+        // archived Project or a new Lead counts from the next message. No Project or no Lead: no agent.
+        const binding = bindingOf(key, kind);
+        if (binding) {
+            projectId = binding.projectId;
+            const project = await findProject(binding.projectId);
+            if (!project) throw new TurnRefused(brokenBinding(binding));
+            const lead = await projectLead(project.id);
+            if (!lead) throw new TurnRefused(noLead(project.title));
+            if (!leadAllowed(config, lead)) throw new TurnRefused(leadNotAllowed(project.title, lead));
+            agent = lead;
+        }
         agentId = agent;
         // 1:1 chats have one speaker, so there is nothing unseen to add.
         const window = kind === "personal" ? undefined : archive.contextSince(key, conversation.contextFromId, messageId, CONTEXT_MAX_CHARS);
@@ -394,6 +488,7 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
         }
         const plan = planTurn(conversation, {
             agent,
+            projectId,
             idleHours: config.sessionIdleHours,
             text,
             hasFiles: files.length > 0,
@@ -439,6 +534,7 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
         answer = await runTurn({
             key,
             agent,
+            projectId,
             prompt: renderPrompt(plan.recap, plan.sessionId ? turnNotes : notes),
             text,
             title: `Teams · ${info.name || activity.conversation?.name || userName}`,
@@ -459,8 +555,13 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
         });
     } catch (error) {
         callError = shortError(error);
-        recordError("Agent turn failed", error);
-        answer = `⚠️ Không gọi được agent trong Enconvo: ${error instanceof Error ? error.message : String(error)}`;
+        if (error instanceof TurnRefused) {
+            log("WARN", `Bound conversation ${key} not answered: ${error.message}`);
+            answer = error.message;
+        } else {
+            recordError("Agent turn failed", error);
+            answer = `⚠️ Không gọi được agent trong Enconvo: ${error instanceof Error ? error.message : String(error)}`;
+        }
     } finally {
         typing = false;
     }
@@ -475,6 +576,7 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
             kind,
             message_id: messageId,
             agent: agentId,
+            project: projectId,
             outcome: callError !== undefined ? "error" : (report?.outcome ?? "error"),
             error: callError ?? report?.error,
             reply_failed: sendError !== undefined || undefined,

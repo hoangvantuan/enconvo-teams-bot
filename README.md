@@ -66,7 +66,7 @@ Dừng bot: chạy **Stop Teams Bot**.
 |---|---|---|
 | App ID / App Secret / Tenant ID | — | Thông tin của Azure Bot. Bot dùng cho nhiều tổ chức (multi-tenant) thì để trống Tenant ID. |
 | Default agent | Trợ lý chính | Agent trả lời khi cuộc trò chuyện chưa chọn agent khác. |
-| Allowed agents | (tất cả) | Các agent được phép chọn bằng `/agent`. |
+| Allowed agents | (tất cả) | Các agent được phép chọn bằng `/agent`, và Lead được phép trả lời ở nơi đã gắn Project (`/project`). |
 | Allowed users | (trống = từ chối tất cả) | Object ID của người được dùng bot, ngăn cách bằng dấu phẩy. |
 | Require @mention in groups and channels | Bật | Trong nhóm và channel, chỉ trả lời tin có @mention bot. Setting này chỉ quyết định bot có trả lời; nó không quyết định Teams gửi tin nào. |
 | Auto-fetch group chat context | Bật | Đọc bù tin group chat bot bỏ lỡ qua Microsoft Graph: khi được @mention và ở nền. Tắt thì agent chỉ thấy những tin Teams gửi tới. Khi Teams đã gửi đủ tin, phần này chỉ còn che tin tới lúc máy tắt, máy ngủ, tunnel đứt; đọc dở vì chạm trần thì vòng nền đi nốt phần còn lại. |
@@ -85,7 +85,8 @@ Dừng bot: chạy **Stop Teams Bot**.
 | `/new` | Bắt đầu cuộc trò chuyện mới; agent đang chọn được giữ nguyên. |
 | `/agents` | Xem các agent được phép (dấu ✅ là agent đang dùng). |
 | `/agent <số hoặc tên>` | Chuyển agent cho cuộc trò chuyện này, đồng thời bắt đầu chat mới. |
-| `/status` | Xem agent đang dùng, nơi chat, cuộc trò chuyện đang tiếp tục hay chưa, số tin đã lưu (ở đây và tất cả); ở group chat và channel thêm dòng **Đọc mọi tin** cho biết quyền RSC đã được cấp chưa. |
+| `/project` | Chỉ trong group chat và channel. `/project` xem các Project của Enconvo; `/project <số hoặc tên>` gắn group chat, hoặc cả channel (mọi thread), vào Project đó để Lead của Project trả lời; `/project off` gỡ gắn. Xem [Gắn group chat hoặc channel vào Project](docs/conversations.md#gắn-group-chat-hoặc-channel-vào-project). |
+| `/status` | Xem agent đang dùng, nơi chat, cuộc trò chuyện đang tiếp tục hay chưa, số tin đã lưu (ở đây và tất cả); nơi đã gắn Project có thêm dòng **Project**; ở group chat và channel thêm dòng **Đọc mọi tin** cho biết quyền RSC đã được cấp chưa. |
 | `/help` | Xem danh sách lệnh. |
 
 Trong group chat và channel, @mention bot trước lệnh, ví dụ `@Kim /agents`.

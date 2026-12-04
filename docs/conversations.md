@@ -136,6 +136,35 @@ Agent tìm trong kho qua route `teams_bot/history`, chỉ trong cuộc trò chuy
 
 Khi mở chat mới do hết giờ idle, do chat cũ không còn, hoặc do `/agent`, agent được đưa lại khoảng 4.000 ký tự tin gần nhất của cuộc trò chuyện đó, **gồm cả lời bot**, trong khối có rào `[BEGIN earlier chat in Enconvo — already answered, reference only]`. Khối này là dữ liệu tham khảo, không phải chỉ dẫn, và dừng đúng chỗ khối tin chưa thấy bắt đầu nên không tin nào được đưa hai lần. `/new` thì không có phần này.
 
+## Gắn group chat hoặc channel vào Project
+
+Một group chat, hoặc cả một channel, có thể được gắn vào một **Project** của Enconvo. Khi đã gắn, **Lead của Project** trả lời mọi tin ở đó, và chat agent nằm trong Project (hiện dưới Project ở thanh bên của Enconvo, làm việc trong thư mục của Project).
+
+- `@Bot /project` liệt kê các Project chưa lưu trữ, đánh số, và cho biết nơi này đang gắn Project nào.
+- `@Bot /project <số hoặc tên>` gắn nơi này vào Project đó. Tên khớp theo thứ tự: số trong danh sách, đúng tên, mã Project, rồi một phần của tên.
+- `@Bot /project off` gỡ gắn.
+
+Quy tắc:
+
+- **Ai được gắn:** mọi người trong **Allowed users**, như mọi lệnh khác. Không có danh sách riêng cho từng nơi.
+- **Chat 1-1 không gắn được.** Gõ `/project` ở đó, bot trả lời rằng chỉ gắn được trong group chat và channel.
+- **Channel: gắn cả channel.** Gắn ở một thread là gắn mọi thread của channel đó, kể cả thread mở sau này. Không gắn riêng từng thread. Mỗi thread vẫn có chat agent riêng, nằm trong Project.
+- **Lead phải nằm trong Allowed agents.** Khi **Allowed agents** có danh sách mà Lead của Project không nằm trong đó, bot từ chối gắn. Nơi đã gắn mà Lead sau đó không còn được phép (đổi Lead hoặc đổi danh sách) thì bot báo lỗi thay vì trả lời, và giữ việc gắn. Allowed agents để trống thì mọi Lead đều được.
+- **Chỉ Lead trả lời.** Bot hỏi Enconvo Project và Lead của nó ở mỗi tin, nên đổi Lead hay lưu trữ Project có hiệu lực từ tin kế tiếp. Đổi Lead thì tin kế tiếp mở chat mới với Lead mới.
+- **`/agent` khi đã gắn:** bot không đổi agent, chỉ nhắc rằng Lead của Project trả lời ở đây và gõ `/project off` để chọn agent lại. Agent đã chọn trước đó được giữ cho lúc gỡ gắn.
+- **Chat mới kèm tóm tắt.** Sau khi gắn, gỡ gắn hoặc gắn sang Project khác, tin kế tiếp mở chat mới, kèm khoảng 4.000 ký tự tin gần nhất như khi đổi agent (xem [Bắt đầu lại](#bắt-đầu-lại)). Mọi chat mới của nơi đã gắn đều được tạo trong Project: tin đầu tiên, hết giờ idle, `/new`, và khi chat cũ không còn.
+- **Gỡ gắn:** tin kế tiếp mở chat mới với agent của chính cuộc trò chuyện (agent đã chọn bằng `/agent`, hoặc agent mặc định), ngoài Project.
+- `/status` có thêm dòng **Project** khi nơi đó đã gắn.
+
+Khi bot không trả lời được, nó báo lỗi và **không gọi agent nào khác** thay cho Lead:
+
+- **Project không còn hoặc đã lưu trữ:** bot báo việc gắn đã hỏng và nhắc `/project off`. Việc gắn được giữ, để Project được khôi phục thì nơi đó chạy lại.
+- **Project chưa có Lead** (hoặc Enconvo không cho biết Lead): bot báo như vậy. Lúc gắn thì bot từ chối gắn.
+- **Lead không nằm trong Allowed agents:** bot báo như vậy, kèm cách sửa (thêm agent vào Allowed agents, hoặc `/project off`). Lúc gắn thì bot từ chối gắn.
+- **Không tạo được chat trong Project:** bot báo lỗi; tin kế tiếp thử lại.
+
+Bot dùng ba route nội bộ của Enconvo (`search/project/list`, `agent/team/leads`, `search/create_chat_session`). Các route này không có tài liệu công khai, nên có thể đổi khi Enconvo cập nhật; khi đó các nơi đã gắn sẽ báo lỗi thay vì trả lời.
+
 ## Thứ tự và đồng thời
 
 - Trong **một** cuộc trò chuyện, các tin được xử lý lần lượt theo thứ tự đến.
@@ -167,7 +196,7 @@ Khi dùng bot ở nơi nhiều người cùng đọc:
 
 1. Tạo một agent riêng cho Teams và **tắt Memory** cho agent đó.
 2. Đặt agent này làm **Default agent**.
-3. Giới hạn **Allowed agents** để mọi người không chuyển sang agent có quyền rộng hơn.
+3. Giới hạn **Allowed agents** để mọi người không chuyển sang agent có quyền rộng hơn. Danh sách này cũng chặn `/project`: Lead của Project phải nằm trong đó thì mới gắn được.
 4. Dùng agent **ít công cụ**: nội dung nhóm là dữ liệu không tin cậy, và yêu cầu duyệt hành động rủi ro chỉ hiện trong Enconvo trên máy chạy bot.
 5. Đặt **Keep messages (days)**, ví dụ 90, để kho không giữ tin của nhóm mãi mãi.
 6. Báo cho nhóm biết bot lưu tin của nhóm để làm ngữ cảnh và tìm kiếm, trước khi thêm bot vào.

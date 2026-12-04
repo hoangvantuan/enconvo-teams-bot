@@ -54,6 +54,17 @@ export interface ConversationInfo {
     threadRootId?: string;
 }
 
+/** A group chat or a whole channel bound to an Enconvo Project, so the Project's Lead answers there. */
+export interface Binding {
+    kind: Kind;
+    projectId: string;
+    /** The Project's title when it was bound, for replies once the Project is gone. */
+    projectName: string;
+    /** The Teams id of the person who bound it. */
+    boundBy?: string;
+    updatedAt?: string;
+}
+
 export interface NewMessage {
     conversation: ConversationInfo;
     activityId?: string;
@@ -188,6 +199,14 @@ CREATE TABLE IF NOT EXISTS chunks(
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS chunks_conversation ON chunks(conversation_key);
+CREATE TABLE IF NOT EXISTS bindings(
+    key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    project_name TEXT NOT NULL,
+    bound_by TEXT,
+    updated_at TEXT
+);
 `;
 
 type Row = Record<string, SQLInputValue>;
@@ -320,6 +339,37 @@ export class Store {
                 )
                 .run(key, kind, JSON.stringify(next), nowIso());
         });
+    }
+
+    // ---- bindings ------------------------------------------------------
+    // Kept apart from `conversations`: a channel's binding covers all its threads and must not show up
+    // as a conversation of its own in listings, history scope or the gap reads.
+
+    getBinding(key: string): Binding | undefined {
+        const row = this.db.prepare("SELECT * FROM bindings WHERE key = ?").get(key) as Row | undefined;
+        if (!row) return undefined;
+        return {
+            kind: String(row.kind) as Kind,
+            projectId: String(row.project_id),
+            projectName: String(row.project_name),
+            boundBy: (row.bound_by as string | null) ?? undefined,
+            updatedAt: (row.updated_at as string | null) ?? undefined,
+        };
+    }
+
+    setBinding(key: string, binding: { kind: Kind; projectId: string; projectName: string; boundBy?: string }): void {
+        this.db
+            .prepare(
+                `INSERT INTO bindings(key, kind, project_id, project_name, bound_by, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(key) DO UPDATE SET kind=excluded.kind, project_id=excluded.project_id,
+                    project_name=excluded.project_name, bound_by=excluded.bound_by, updated_at=excluded.updated_at`,
+            )
+            .run(key, binding.kind, binding.projectId, binding.projectName, binding.boundBy ?? null, nowIso());
+    }
+
+    /** Whether there was a binding to remove. */
+    removeBinding(key: string): boolean {
+        return Number(this.db.prepare("DELETE FROM bindings WHERE key = ?").run(key).changes) > 0;
     }
 
     /** Imports the 1.0 conversations.json once; its context buffers are dropped. */

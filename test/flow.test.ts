@@ -31,6 +31,29 @@ interface AgentReply {
     question?: { questionId: string; text: string; options?: Array<{ label: string }> };
 }
 
+interface ProjectRow {
+    id: string;
+    title: string;
+    archivedAt?: number | null;
+}
+
+interface LeadRow {
+    projectId: string;
+    leadKey: string;
+}
+
+/** What `search/project/list` and `agent/team/leads` answer unless a test changes it. */
+const PROJECTS: ProjectRow[] = [
+    { id: "p-bot", title: "Teams Bot", archivedAt: null },
+    { id: "p-web", title: "Website", archivedAt: null },
+    { id: "p-old", title: "Old Project", archivedAt: 1_764_000_000_000 },
+    { id: "p-solo", title: "No Lead Project", archivedAt: null },
+];
+const LEADS: LeadRow[] = [
+    { projectId: "p-bot", leadKey: "agent|claude_code" },
+    { projectId: "p-web", leadKey: "agent|main" },
+];
+
 interface Harness {
     store: Store;
     config: BotConfig;
@@ -43,6 +66,10 @@ interface Harness {
     run(activity: Activity): Promise<void>;
     setGap(read: { added: number; truncated: boolean } | Error): void;
     setAgentReply(reply: AgentReply): void;
+    /** What `search/project/list` answers from now on. */
+    setProjects(rows: ProjectRow[]): void;
+    /** What `agent/team/leads` answers from now on. */
+    setLeads(rows: LeadRow[]): void;
     /** Makes the next call of that route fail, once. */
     failNext(route: string): void;
     lastCall(route: string): Record<string, unknown>;
@@ -66,6 +93,10 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
     let gap: { added: number; truncated: boolean } | Error = { added: 0, truncated: false };
     let reply: AgentReply = {};
     let sessions = 0;
+    let projects = PROJECTS;
+    let leads = LEADS;
+    /** Chats opened with `search/create_chat_session`: `agent/call` keeps their id, as Enconvo does. */
+    const created = new Set<string>();
     const config = configFrom({
         app_id: "app-id",
         app_password: "app-secret",
@@ -141,9 +172,16 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
             sessions += 1;
             return { sessionId: `s-answer-${sessions}`, status: "completed", answer: "đã ghi nhận" };
         }
+        if (route === "search/project/list") return { projects: projects.map((row) => ({ path: `/work/${row.id}`, exists: true, ...row })) };
+        if (route === "agent/team/leads") return { leads };
+        if (route === "search/create_chat_session") {
+            created.add(String(params.sessionId));
+            return {};
+        }
         if (route === "agent/call") {
             sessions += 1;
-            return { sessionId: `s-${sessions}`, status: "completed", answer: "ok", ...reply };
+            const sessionId = created.has(String(params.sessionId)) ? String(params.sessionId) : `s-${sessions}`;
+            return { sessionId, status: "completed", answer: "ok", ...reply };
         }
         throw new Error(`unexpected route ${route}`);
     });
@@ -160,6 +198,12 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
         },
         setAgentReply: (next) => {
             reply = next;
+        },
+        setProjects: (rows) => {
+            projects = rows;
+        },
+        setLeads: (rows) => {
+            leads = rows;
         },
         failNext: (route) => {
             failures.push(route);
@@ -191,7 +235,9 @@ interface MessageOptions {
     /** The words, without any @mention of the bot. */
     text: string;
     at: string;
-    kind?: "groupChat" | "personal";
+    kind?: "groupChat" | "personal" | "channel";
+    /** The conversation id, when not the fixture's own group chat or 1:1 chat (a channel thread). */
+    conversation?: string;
     mention?: boolean;
     attachments?: Array<{ name: string; contentUrl: string; contentType?: string }>;
 }
@@ -209,7 +255,7 @@ function message(options: MessageOptions): Activity {
         from: { id: options.sender.id, aadObjectId: options.sender.id, name: options.sender.name },
         recipient: BOT,
         conversation: {
-            id: kind === "personal" ? "a:1on1" : KEY,
+            id: options.conversation ?? (kind === "personal" ? "a:1on1" : KEY),
             conversationType: kind,
             name: kind === "personal" ? undefined : GROUP.name,
         },
@@ -227,7 +273,7 @@ function at(minutes: number): string {
  * The instance the plugin's own code opens: archive.ts keeps one store on globalThis under a name that
  * carries the store's version, so a test that runs the real archive has to hand its store over there.
  */
-const STORE_GLOBALS = ["__enconvo_teams_bot_store_v3__", "__enconvo_teams_bot_store_v2__"];
+const STORE_GLOBALS = ["__enconvo_teams_bot_store_v4__", "__enconvo_teams_bot_store_v3__", "__enconvo_teams_bot_store_v2__"];
 
 /**
  * Hands the real archive this test's store, and stubs Microsoft's sign-in and Graph with `page`. The
@@ -626,4 +672,302 @@ test("a new chat after the old one is gone reports how many earlier messages it 
     assert.equal(turns[0].recap_messages, 0, "the first chat had nothing earlier to give back");
     assert.equal(turns[1].retried_new_chat, true);
     assert.ok(Number(turns[1].recap_messages) >= 1, "the retried chat got the earlier messages back");
+});
+
+// ---- /project: a group chat or a whole channel bound to an Enconvo Project ----------------------
+
+/** Every route the bot called, in order, by name. */
+function routes(h: Harness): string[] {
+    return h.calls.map((call) => call.route);
+}
+
+/** Routes only a bound conversation may call on a turn. */
+const PROJECT_ROUTE = /^(search\/|agent\/team\/)/;
+
+test("/project lists the Projects that are not archived and says nothing is bound", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "/project", at: at(0) }));
+    const listed = h.sent.at(-1) ?? "";
+    assert.match(listed, /1\. Teams Bot/);
+    assert.match(listed, /2\. Website/);
+    assert.doesNotMatch(listed, /Old Project/, "an archived Project is not offered");
+    assert.match(listed, /chưa gắn Project nào/);
+
+    h.failNext("search/project/list");
+    await h.run(message({ id: "m2", sender: AN, text: "/project", at: at(1) }));
+    assert.match(h.sent.at(-1) ?? "", /^⚠️ Lệnh lỗi: /);
+});
+
+test("a bound group chat opens its chat inside the Project for the Lead, then continues it", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "/project 1", at: at(0) }));
+    assert.match(h.sent.at(-1) ?? "", /Đã gắn group chat này vào Project \*\*Teams Bot\*\*/);
+    assert.equal(h.store.getBinding(KEY)?.projectId, "p-bot");
+    assert.equal(h.store.getBinding(KEY)?.boundBy, AN.id);
+
+    await h.run(message({ id: "m2", sender: AN, text: "tóm tắt giúp", at: at(1) }));
+    const order = routes(h).filter((route) => route === "search/create_chat_session" || route === "agent/call");
+    assert.deepEqual(order, ["search/create_chat_session", "agent/call"], "the chat exists in the Project before the agent is called");
+    const chat = h.lastCall("search/create_chat_session");
+    assert.equal(chat.projectId, "p-bot");
+    assert.equal(chat.extensionName, "agent");
+    assert.equal(chat.commandName, "claude_code");
+    assert.equal(chat.status, "idle");
+    assert.match(String(chat.title), /^Teams · /);
+    const turn = h.lastCall("agent/call");
+    assert.equal(turn.sessionId, chat.sessionId);
+    assert.equal(turn.agentId, undefined, "agent/call never opens a chat of its own outside the Project");
+    assert.equal(turn.handoff, undefined);
+    assert.match(String(turn.message), /^\[Standing instructions for this chat\]\n[\s\S]+\n\[END standing instructions\]\n\n/);
+    assert.match(String(turn.message), /tóm tắt giúp/);
+    assert.equal(h.sent.at(-1), "ok", "the Lead's answer is posted");
+
+    await h.run(message({ id: "m3", sender: AN, text: "thêm nữa", at: at(2) }));
+    assert.equal(h.calls.filter((call) => call.route === "search/create_chat_session").length, 1, "the next message continues that chat");
+    assert.equal(h.lastCall("agent/call").sessionId, chat.sessionId);
+    assert.doesNotMatch(String(h.lastCall("agent/call").message), /Standing instructions/);
+
+    const turns = h.events().filter((e) => e.type === "turn");
+    assert.equal(turns.at(-1)?.project, "p-bot");
+    assert.equal(turns.at(-1)?.agent, "agent|claude_code");
+});
+
+test("a new Lead opens a new chat inside the Project", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "/project Teams Bot", at: at(0) }));
+    await h.run(message({ id: "m2", sender: AN, text: "câu một", at: at(1) }));
+    h.setLeads([{ projectId: "p-bot", leadKey: "agent|main" }]);
+    await h.run(message({ id: "m3", sender: AN, text: "câu hai", at: at(2) }));
+    const chats = h.calls.filter((call) => call.route === "search/create_chat_session");
+    assert.equal(chats.length, 2);
+    assert.equal(chats[1].params.commandName, "main");
+    assert.equal(chats[1].params.projectId, "p-bot");
+    assert.match(String(h.lastCall("agent/call").message), /already answered/, "the new Lead gets the recap");
+});
+
+test("someone outside Allowed users cannot bind", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: { id: "u-chi", name: "Chi" }, text: "/project 1", at: at(0) }));
+    assert.equal(h.sent.length, 0);
+    assert.equal(h.store.getBinding(KEY), undefined);
+    assert.equal(h.calls.length, 0);
+});
+
+test("binding in one channel thread binds every thread of the channel", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    const channel = "19:chan@thread.tacv2";
+    const threadA = `${channel};messageid=1700000000001`;
+    const threadB = `${channel};messageid=1700000000002`;
+    await h.run(message({ id: "1700000000001", sender: AN, text: "/project Website", at: at(0), kind: "channel", conversation: threadA }));
+    assert.match(h.sent.at(-1) ?? "", /cả channel này \(mọi thread\)/);
+    assert.equal(h.store.getConversationInfo(channel), undefined, "the binding is no conversation of its own");
+
+    await h.run(message({ id: "1700000000002", sender: BINH, text: "hỏi trong thread mới", at: at(1), kind: "channel", conversation: threadB }));
+    const chat = h.lastCall("search/create_chat_session");
+    assert.equal(chat.projectId, "p-web");
+    assert.equal(chat.commandName, "main");
+    assert.equal(h.lastCall("agent/call").sessionId, chat.sessionId);
+    assert.equal(h.sent.at(-1), "ok");
+    assert.equal(getConversation(threadB).sessionId, chat.sessionId, "thread B keeps a chat of its own");
+    assert.equal(getConversation(threadA).sessionId, undefined);
+});
+
+test("/agent in a bound conversation points at the Lead and keeps the chosen agent", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "/project 1", at: at(0) }));
+    await h.run(message({ id: "m2", sender: AN, text: "/agent 2", at: at(1) }));
+    assert.match(h.sent.at(-1) ?? "", /Lead của Project trả lời ở đây/);
+    assert.match(h.sent.at(-1) ?? "", /\/project off/);
+    assert.equal(getConversation(KEY).chosenAgent, undefined);
+});
+
+test("/project off hands the conversation back to its own agent in a new chat with a recap", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "/project 1", at: at(0) }));
+    await h.run(message({ id: "m2", sender: AN, text: "chốt deadline 15/12", at: at(1) }));
+
+    await h.run(message({ id: "m3", sender: AN, text: "/project off", at: at(2) }));
+    assert.match(h.sent.at(-1) ?? "", /Đã gỡ gắn Project \*\*Teams Bot\*\*/);
+    assert.equal(h.store.getBinding(KEY), undefined);
+
+    const before = h.calls.length;
+    await h.run(message({ id: "m4", sender: AN, text: "tiếp nào", at: at(3) }));
+    const after = h.calls.slice(before);
+    assert.deepEqual(after.map((call) => call.route), ["agent/call"], "an unbound turn calls no search/* or agent/team/* route");
+    assert.equal(after[0].params.agentId, "agent|main");
+    assert.equal(after[0].params.sessionId, undefined);
+    assert.match(String(after[0].params.message), /already answered/);
+    assert.match(String(after[0].params.message), /chốt deadline 15\/12/);
+    assert.equal(getConversation(KEY).projectId, undefined);
+
+    await h.run(message({ id: "m5", sender: AN, text: "/project off", at: at(4) }));
+    assert.match(h.sent.at(-1) ?? "", /chưa gắn Project nào/);
+});
+
+test("an unbound conversation behaves as before and never asks about Projects", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "chào", at: at(0) }));
+    await h.run(message({ id: "m2", sender: AN, text: "tiếp", at: at(1) }));
+    await h.run(message({ id: "p1", sender: AN, text: "chào riêng", at: at(2), kind: "personal" }));
+    assert.equal(routes(h).filter((route) => PROJECT_ROUTE.test(route)).length, 0);
+    assert.equal(h.calls[0].params.agentId, "agent|main");
+    assert.equal(h.calls[1].params.sessionId, "s-1");
+});
+
+test("/status in a bound conversation names the Project and says its Lead answers", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "/project 1", at: at(0) }));
+    await h.run(message({ id: "m2", sender: AN, text: "/status", at: at(1) }));
+    const status = h.sent.at(-1) ?? "";
+    assert.match(status, /\*\*Project:\*\* Teams Bot/);
+    assert.match(status, /Lead của Project trả lời/);
+});
+
+test("/project with no match says so and keeps the binding", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "/project 1", at: at(0) }));
+    await h.run(message({ id: "m2", sender: AN, text: "/project zzz", at: at(1) }));
+    assert.match(h.sent.at(-1) ?? "", /Không có Project nào khớp "zzz"/);
+    assert.equal(h.store.getBinding(KEY)?.projectId, "p-bot");
+});
+
+test("a bound Project that is archived or gone breaks the binding without calling an agent", async () => {
+    for (const [label, rows] of [
+        ["archived", PROJECTS.map((row) => (row.id === "p-bot" ? { ...row, archivedAt: 1 } : row))],
+        ["gone", PROJECTS.filter((row) => row.id !== "p-bot")],
+    ] as const) {
+        const h = harness();
+        try {
+            await h.run(message({ id: "m1", sender: AN, text: "/project 1", at: at(0) }));
+            h.setProjects([...rows]);
+            await h.run(message({ id: "m2", sender: AN, text: "còn đó không", at: at(1) }));
+            assert.match(h.sent.at(-1) ?? "", /Project đã gắn \(\*\*Teams Bot\*\*\) không còn hoặc đã lưu trữ/, label);
+            assert.match(h.sent.at(-1) ?? "", /`\/project off`/);
+            assert.equal(routes(h).filter((route) => route.startsWith("agent/call") || route === "search/create_chat_session").length, 0, label);
+            assert.equal(h.store.getBinding(KEY)?.projectId, "p-bot", `${label}: the binding is kept`);
+        } finally {
+            h.close();
+        }
+    }
+});
+
+test("a chat that cannot be opened in the Project is an error, and no agent is called", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "/project 1", at: at(0) }));
+    h.failNext("search/create_chat_session");
+    await h.run(message({ id: "m2", sender: AN, text: "chào Lead", at: at(1) }));
+    assert.match(h.sent.at(-1) ?? "", /^⚠️ Không gọi được agent trong Enconvo: /);
+    assert.equal(routes(h).filter((route) => route === "agent/call").length, 0);
+    const turn = h.events().filter((e) => e.type === "turn").at(-1);
+    assert.equal(turn?.outcome, "error");
+    assert.equal(turn?.project, "p-bot");
+});
+
+test("a Project without a Lead cannot be bound, and a bound one that loses its Lead is not answered", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "/project No Lead", at: at(0) }));
+    assert.match(h.sent.at(-1) ?? "", /Project \*\*No Lead Project\*\* chưa có Lead/);
+    assert.equal(h.store.getBinding(KEY), undefined);
+
+    await h.run(message({ id: "m2", sender: AN, text: "/project 1", at: at(1) }));
+    h.setLeads([]);
+    await h.run(message({ id: "m3", sender: AN, text: "ai trả lời?", at: at(2) }));
+    assert.match(h.sent.at(-1) ?? "", /Project \*\*Teams Bot\*\* chưa có Lead/);
+    assert.equal(routes(h).filter((route) => route === "agent/call" || route === "search/create_chat_session").length, 0);
+    assert.equal(h.store.getBinding(KEY)?.projectId, "p-bot", "the binding is kept for the next message");
+});
+
+test("a Lead outside Allowed agents cannot be bound, and a bound one that leaves the list is not answered", async (t) => {
+    const lead = "agent|claude_code";
+    const h = harness({ allowed_agents: "agent|main" });
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "/project 1", at: at(0) }));
+    assert.match(h.sent.at(-1) ?? "", /không nằm trong \*\*Allowed agents\*\*/);
+    assert.equal(h.store.getBinding(KEY), undefined, "nothing is bound");
+
+    h.setLeads([{ projectId: "p-bot", leadKey: "agent|main" }]);
+    await h.run(message({ id: "m2", sender: AN, text: "/project 1", at: at(1) }));
+    assert.equal(h.store.getBinding(KEY)?.projectId, "p-bot", "an allowed Lead binds");
+
+    h.setLeads([{ projectId: "p-bot", leadKey: lead }]);
+    await h.run(message({ id: "m3", sender: AN, text: "ai trả lời?", at: at(2) }));
+    assert.match(h.sent.at(-1) ?? "", /không nằm trong \*\*Allowed agents\*\*/);
+    assert.equal(routes(h).filter((route) => route === "agent/call" || route === "search/create_chat_session").length, 0);
+    assert.equal(h.store.getBinding(KEY)?.projectId, "p-bot", "the binding is kept for the next message");
+});
+
+test("/status right after binding says the next message opens a new chat", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "chào", at: at(0) }));
+    await h.run(message({ id: "m2", sender: AN, text: "/project 1", at: at(1) }));
+    await h.run(message({ id: "m3", sender: AN, text: "/status", at: at(2) }));
+    assert.match(h.sent.at(-1) ?? "", /\*\*Cuộc trò chuyện:\*\* tin tiếp theo mở chat mới/);
+    await h.run(message({ id: "m4", sender: AN, text: "hỏi Lead", at: at(3) }));
+    await h.run(message({ id: "m5", sender: AN, text: "/status", at: at(4) }));
+    assert.match(h.sent.at(-1) ?? "", /\*\*Cuộc trò chuyện:\*\* đang tiếp tục/);
+});
+
+test("a 1:1 chat cannot be bound", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    for (const text of ["/project", "/project 1", "/project off"]) {
+        await h.run(message({ id: `p-${text}`, sender: AN, text, at: at(0), kind: "personal" }));
+        assert.equal(h.sent.at(-1), "Chỉ gắn được Project trong group chat và channel.");
+    }
+    assert.equal(h.calls.length, 0);
+});
+
+test("a lost chat in a bound conversation is opened again inside the Project", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "/project 1", at: at(0) }));
+    await h.run(message({ id: "m2", sender: AN, text: "câu một", at: at(1) }));
+    const first = h.lastCall("search/create_chat_session").sessionId;
+    h.failNext("agent/call");
+    const before = h.calls.length;
+    await h.run(message({ id: "m3", sender: AN, text: "câu hai", at: at(2) }));
+    const after = h.calls.slice(before).filter((call) => call.route === "agent/call" || call.route === "search/create_chat_session");
+    assert.deepEqual(
+        after.map((call) => call.route),
+        ["agent/call", "search/create_chat_session", "agent/call"],
+        "the retry makes its chat in the Project before calling the agent",
+    );
+    assert.equal(after[0].params.sessionId, first);
+    assert.equal(after[1].params.projectId, "p-bot");
+    assert.equal(after[2].params.sessionId, after[1].params.sessionId);
+    assert.equal(after[2].params.agentId, undefined);
+    assert.equal(h.sent.at(-1), "ok");
+});
+
+test("binding and unbinding open a new chat even when the Lead is the conversation's own agent", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "câu một", at: at(0) }));
+    assert.equal(h.lastCall("agent/call").agentId, "agent|main");
+
+    await h.run(message({ id: "m2", sender: AN, text: "/project Website", at: at(1) }));
+    await h.run(message({ id: "m3", sender: AN, text: "câu hai", at: at(2) }));
+    const chat = h.lastCall("search/create_chat_session");
+    assert.equal(chat.projectId, "p-web");
+    assert.equal(h.lastCall("agent/call").sessionId, chat.sessionId, "the chat outside the Project is not continued");
+    assert.match(String(h.lastCall("agent/call").message), /already answered/);
+
+    await h.run(message({ id: "m4", sender: AN, text: "/project off", at: at(3) }));
+    await h.run(message({ id: "m5", sender: AN, text: "câu ba", at: at(4) }));
+    const back = h.lastCall("agent/call");
+    assert.equal(back.agentId, "agent|main", "the chat inside the Project is not continued after unbinding");
+    assert.equal(back.sessionId, undefined);
 });
