@@ -736,6 +736,50 @@ test("a message Teams delivers again keeps its file once", async () => {
     }
 });
 
+test("a 1:1 file upload keeps its name and link and is never downloaded", async () => {
+    const store = new Store(path.join(fs.mkdtempSync(path.join(os.tmpdir(), "teams-bot-store-")), "teams.db"));
+    const globals = globalThis as Record<string, unknown>;
+    const previousStore = globals.__enconvo_teams_bot_store_v4__;
+    globals.__enconvo_teams_bot_store_v4__ = store;
+    const realFetch = globalThis.fetch;
+    const fetched: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+        fetched.push(String(input));
+        return new Response(new Uint8Array([120]), { status: 200 });
+    }) as typeof fetch;
+    const credentials = { appId: "bot-app", appPassword: "secret", tenantId: "tenant" };
+    const link = "https://contoso-my.sharepoint.com/personal/an/Documents/Microsoft Teams Chat Files/report.pptx";
+    const activity: Activity = {
+        type: "message",
+        id: "f1",
+        timestamp: "2026-12-04T10:00:00Z",
+        text: "báo cáo đây",
+        from: { id: "u1", name: "An" },
+        conversation: { id: "a:1on1", conversationType: "personal", tenantId: "tenant" },
+        attachments: [
+            {
+                contentType: "application/vnd.microsoft.teams.file.download.info",
+                contentUrl: link,
+                name: "report.pptx",
+                content: { downloadUrl: "https://contoso-my.sharepoint.com/download.aspx?tempauth=x", fileType: "pptx" },
+            },
+        ],
+    };
+    try {
+        const { files } = await recordIncoming(credentials, activity);
+        assert.equal(files.length, 1);
+        assert.equal(files[0].name, "report.pptx");
+        assert.equal(files[0].url, link);
+        assert.equal(files[0].path, undefined, "no local copy");
+        assert.deepEqual(fetched, [], "no download request");
+    } finally {
+        globalThis.fetch = realFetch;
+        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v4__;
+        else globals.__enconvo_teams_bot_store_v4__ = previousStore;
+        store.close();
+    }
+});
+
 test("a settled conversation key filters to that chat only, not to a chat named like it", () => {
     const store = tempStore();
     const keyed: ConversationInfo = { key: "sales", kind: "groupChat", name: "Nhóm sales", chatId: "sales" };

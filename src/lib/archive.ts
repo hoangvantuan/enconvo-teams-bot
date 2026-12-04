@@ -122,8 +122,10 @@ function safeName(name: string): string {
 
 /**
  * Keeps the files on a message:
- * - 1:1 file uploads and pasted images are downloaded;
- * - files shared in groups and channels live in SharePoint, so only their link is kept.
+ * - pasted images are downloaded (Bot Framework URLs, read with the bot token);
+ * - every other file lives in OneDrive or SharePoint, so only its name and link are kept, and the agent
+ *   reads the link with whatever tools it has. 1:1 uploads are not downloaded either: from 2027-03-01
+ *   Teams' downloadUrl needs a certificate-backed token.
  */
 async function saveAttachments(credentials: Credentials, activity: Activity, messageId: number): Promise<StoredFile[]> {
     const store = getStore();
@@ -132,13 +134,8 @@ async function saveAttachments(credentials: Credentials, activity: Activity, mes
     for (const [index, attachment] of (activity.attachments ?? []).entries()) {
         const type = attachment.contentType ?? "";
         if (type === "text/html" || type.startsWith("application/vnd.microsoft.card")) continue;
-        const content = (attachment.content ?? {}) as { downloadUrl?: string; fileType?: string };
-        const downloadUrl =
-            type === "application/vnd.microsoft.teams.file.download.info"
-                ? content.downloadUrl
-                : type.startsWith("image/")
-                  ? attachment.contentUrl
-                  : undefined;
+        const content = (attachment.content ?? {}) as { fileType?: string };
+        const downloadUrl = type.startsWith("image/") ? attachment.contentUrl : undefined;
         const name = attachment.name || `${type.startsWith("image/") ? "image" : "file"}-${index + 1}${content.fileType ? `.${content.fileType}` : ""}`;
         if (known.has(name)) continue;
         const file: Omit<StoredFile, "id"> = { messageId, name, contentType: type || undefined, url: attachment.contentUrl };

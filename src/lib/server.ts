@@ -319,11 +319,15 @@ function missingNote(key: string, what: string): string {
 }
 
 /** A message on an archived message, in the shape the prompt takes. */
+const FILE_LINK_NOTE =
+    "[Note: a file shown as name (link) is not stored here: read the link with whatever tools you have, and if you cannot read it, say so and give the link.]";
+
 function toContextMessage(message: StoredMessage): ContextMessage {
     return {
         from: message.senderName,
         text: message.text,
-        files: message.files?.map((file) => ({ name: file.name, url: file.url })),
+        // A file with a local copy reaches the agent as a file; only the others need their link.
+        files: message.files?.map((file) => ({ name: file.name, url: file.path ? undefined : file.url })),
     };
 }
 
@@ -486,6 +490,8 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
         if (skipped) {
             notes.push(missingNote(key, `${skipped} earlier message${skipped === 1 ? "" : "s"} did not fit in this prompt.`));
         }
+        // Said every turn, not only in a new chat's instructions, so chats begun before files became links hear it too.
+        if ([...unseen.flatMap((m) => m.files ?? []), ...files].some((f) => f.url && !f.path)) notes.push(FILE_LINK_NOTE);
         const plan = planTurn(conversation, {
             agent,
             projectId,
@@ -513,7 +519,7 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
         const link = archive.getMessages([messageId])[0]?.link;
         const body = [
             said,
-            files.length ? `[files: ${files.map((f) => (f.url ? `${f.name} (${f.url})` : f.name)).join(", ")}]` : "",
+            files.length ? `[files: ${files.map((f) => (f.url && !f.path ? `${f.name} (${f.url})` : f.name)).join(", ")}]` : "",
             link ? `(Teams link: ${link})` : "",
         ]
             .filter(Boolean)

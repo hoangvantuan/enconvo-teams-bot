@@ -115,7 +115,7 @@ Plugin lưu vào một file SQLite, `~/.config/enconvo/teams_bot/teams.db`:
 
 - Mọi tin bot nhận được (có hay không @mention) và mọi tin bot trả lời, kèm người gửi, thời gian, nơi chat, link tới tin trên Teams và dữ liệu gốc Teams gửi.
 - **Tin sửa trên Teams** được cập nhật. **Tin xóa trên Teams** bị xóa nội dung, dữ liệu gốc và file; chỉ còn dấu "đã xóa". Việc này chỉ xảy ra khi Teams báo việc xóa cho bot; khi thử xóa bằng Graph API, Teams không báo.
-- **File:** file gửi trong chat 1-1 và ảnh dán vào tin được tải về `~/.config/enconvo/teams_bot/files/` (tối đa 50 MB mỗi file) và đưa cho agent đọc. File chia sẻ trong nhóm hoặc channel nằm trên SharePoint: plugin chỉ lưu tên và link.
+- **File:** ảnh dán vào tin được tải về `~/.config/enconvo/teams_bot/files/` (tối đa 50 MB mỗi file) và đưa cho agent đọc. Các file khác (gửi trong chat 1-1, nhóm hay channel) nằm trên OneDrive hoặc SharePoint: plugin chỉ lưu tên và link. Agent tự đọc link bằng công cụ có trong môi trường của nó (MCP, CLI, skill hay plugin Enconvo); không đọc được thì báo và đưa link. Lý do: từ 2027-03-01 Microsoft bắt bot tải file 1-1 bằng token cấp qua chứng chỉ.
 - **Thời hạn lưu:** *Keep messages (days)* (mặc định 0: giữ mãi) và *Keep files (days)* (mặc định 90: sau đó chỉ còn tên và link). Plugin dọn mỗi 6 giờ. Việc dọn chỉ xóa trong kho này và thư mục `files/` của plugin. Chat agent và Memory trong Enconvo không bị xóa (xem [Bộ nhớ dài hạn của agent](#bộ-nhớ-dài-hạn-của-agent)).
 
 Agent tìm trong kho qua route `teams_bot/history`, chỉ trong cuộc trò chuyện đang chat (skill `teams_bot` hướng dẫn agent cách dùng):
@@ -212,6 +212,6 @@ Agent cũng chỉ tìm được trong cuộc trò chuyện hiện tại: route `
 - **Group chat:** tin do bot hoặc agent khác viết không được Teams gửi tới (theo tài liệu Microsoft); tin gửi lúc máy tắt, máy ngủ hoặc tunnel đứt chỉ được bù ở lần @mention kế tiếp hoặc ở vòng nền, và không bù được nếu nhóm chưa cấp quyền RSC.
 - **Channel:** không có đọc bù. Ba trường hợp mất tin: (a) tin có trước khi cài bot hoặc trước khi cấp quyền RSC; (b) tin gửi lúc máy chạy bot tắt, máy ngủ, hoặc đường tunnel đứt; (c) thread dài hơn 8.000 ký tự: phần cũ không tới agent trong lượt đó, chỉ tìm được trong kho.
 - Khi được @mention trong một thread của channel, bot đọc lại nội dung trước đó **từ kho cục bộ**, không đọc từ Teams.
-- **File:** file gửi trong chat 1-1 và ảnh dán vào tin được tải về và đưa cho agent đọc (tối đa 50 MB mỗi file); file chia sẻ trong nhóm hoặc channel (SharePoint) chỉ có tên và link. Thẻ (Adaptive Card) không đọc.
+- **File:** ảnh dán vào tin được tải về và đưa cho agent đọc (tối đa 50 MB mỗi file); các file khác chỉ có tên và link, agent tự đọc link bằng công cụ của nó. Thẻ (Adaptive Card) không đọc.
 - Bot chỉ trả lời bằng chữ (Markdown), không gửi file hay thẻ.
 - Tin bị sửa hoặc bị xóa trong Teams không được cập nhật vào chat agent.
