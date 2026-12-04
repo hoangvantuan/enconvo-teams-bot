@@ -3,7 +3,7 @@ title: 'Spike: find a Project Lead and open its chat inside the Project'
 type: chore
 ticket: '1'
 created: '2026-12-04'
-status: built
+status: done
 baseline_revision: '76700673c44e37d6530bd1848cf694a82f70f3ec'
 route: oneshot
 route_source: auto
@@ -63,7 +63,7 @@ Probed 2026-12-04 over HTTP `localhost:54535`, no caller Project (as the plugin 
 
 **AC1 — Lead lookup: route found.** `agent/team/leads`, no parameters, read-only (handler only lists teams: `~/.config/enconvo/extension/agent/team/leads.js`). Answer:
 `{"leads":[{"projectId":"e42026ec-5db9-468b-8545-144c3afde802","leadKey":"agent|claude_code"}]}`.
-It lists only Projects whose team has both `projectId` and `leadKey`; an unknown or team-less Project is absent (checked with a zero UUID → no entry). Rejected candidates: `chat_with_ai/project/hub_of` takes session ids, not a `projectId` (`sessionIds:[projectId]` → `{"hubs":{},"members":{}}`); `chat_with_ai/hub/state` needs a `hubId`; `chat_with_ai/project/members` is a setter (requires `members`, rewrites the team). Like every route here, `agent/team/leads` is not in `api_schema`: no public contract.
+It lists only Projects whose team has both `projectId` and `leadKey`; an unknown Project is absent (checked with a zero UUID → no entry). Every Project normally has a team: Enconvo makes a Lead-only team (`members: []`) when a Project is created, and `ensureProjectMembers` sweeps existing Projects that lack one, skipping those whose folder is missing (`agent/team/leads.js`, functions `bC` and `vl`). "No members" in the app means a team with only its Lead, which still appears here. So a lookup miss means: wrong id, a Project whose folder is gone, or the short gap right after creation. Rejected candidates: `chat_with_ai/project/hub_of` takes session ids, not a `projectId` (`sessionIds:[projectId]` → `{"hubs":{},"members":{}}`); `chat_with_ai/hub/state` needs a `hubId`; `chat_with_ai/project/members` is a setter (requires `members`, rewrites the team). Like every route here, `agent/team/leads` is not in `api_schema`: no public contract.
 
 **AC2 — Coding agent Lead chat: works.**
 1. `search/create_chat_session` `{sessionId:<randomUUID>, extensionName:"agent", commandName:"claude_code", title, status:"idle", projectId}` → 200, `projectId` set.
@@ -107,7 +107,7 @@ Session `3a2231c8-7beb-49d8-b59b-06b5a4911595`. Same steps 1–3 with `agent|mai
 
 ## Auto Run Result
 
-Status: built
+Status: done
 
 - Summary: `agent/team/leads` gives each Project's Lead (`leadKey`) from its `projectId`. A chat pre-created with `search/create_chat_session` + `projectId` for the Coding agent Lead `agent|claude_code` stays in the Project, works in the Project folder, and answers through `agent/call` (`wait: true`). Steps and failure handling for story 2 are under `## Spike result`.
 - Files changed: this plan file only (spike evidence and decision). No plugin code.
@@ -115,3 +115,4 @@ Status: built
 - Follow-up review recommended: true — 3 medium patches (counted per rule). Named risk: AC3 steps 3–4 (every new-chat path, lost instructions) were written after the review and nobody has re-read them against `src/lib/agent.ts`.
 - Verification: manual Local API probes as listed in `## Spike result`; all returned the expected values.
 - Residual risks: all routes used are outside `api_schema` and can change with Enconvo updates; prepending instructions to the first message (AC3 step 4) is untested.
+- Owner follow-up (2026-12-04): anh Tuấn accepted the result. `## Spike result` copied into the ticket (story 2's link now resolves), dated `Decision:` added to the ticket's Notes, both probe chats archived with `search/update_chat_session {archivedAt}`. All three deferred items are resolved. AC1 note extended: every Project normally has a Lead-only team.
