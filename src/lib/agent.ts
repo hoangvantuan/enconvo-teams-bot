@@ -1,7 +1,7 @@
 import { NativeAPI } from "@enconvo/api";
 import { getStore } from "./archive.js";
 import { log } from "./config.js";
-import type { ConversationState, Kind } from "./store.js";
+import type { ConversationState, Kind, Store } from "./store.js";
 import type { AgentOption } from "./teams.js";
 
 /** Bridges each Teams conversation to one Enconvo agent chat. */
@@ -27,30 +27,98 @@ interface CallResult {
 /** How long one turn may run before the bot tells the user to check Enconvo. */
 const TURN_TIMEOUT_MS = 30 * 60_000;
 
-export function getConversation(key: string): ConversationState {
-    return getStore().getState(key);
+/** Why a message opens a new agent chat instead of continuing the saved one. */
+export type NewChatReason =
+    /** `/new`: the user asked to start over, so nothing of the old chat comes back. */
+    | "new"
+    /** The saved chat was quiet longer than the idle setting. */
+    | "idle"
+    /** `/agent`, or a chat saved for another agent. */
+    | "agentChanged"
+    /** Enconvo no longer has the saved chat. */
+    | "chatGone";
+
+/**
+ * Conversation state the flow keeps that `ConversationState` does not declare. store.ts belongs to
+ * another part, so these fields travel in the same JSON blob without changing its interface.
+ */
+export interface FlowState extends ConversationState {
+    /** How the last chat ended, when that decides what the next one is told. */
+    closedChatReason?: "new" | "chatGone";
 }
 
-export function updateConversation(key: string, change: (state: ConversationState) => ConversationState, kind?: Kind): void {
-    getStore().updateState(key, change, kind);
+let storeProvider: (() => Store) | undefined;
+
+/** Replaces the archive in tests; undefined goes back to the plugin's own store. */
+export function setStoreProvider(provider: (() => Store) | undefined): void {
+    storeProvider = provider;
 }
 
-/** Forgets the agent chat (the next message starts a new one) but keeps the chosen agent and what it has seen. */
-export function resetSession(key: string): void {
-    updateConversation(key, (state) => ({ chosenAgent: state.chosenAgent, contextFromId: state.contextFromId }));
+/** The archive this conversation code reads and writes. */
+export function store(): Store {
+    return storeProvider ? storeProvider() : getStore();
+}
+
+export function getConversation(key: string): FlowState {
+    return store().getState(key) as FlowState;
+}
+
+export function updateConversation(key: string, change: (state: FlowState) => FlowState, kind?: Kind): void {
+    store().updateState(key, change as (state: ConversationState) => ConversationState, kind);
+}
+
+/**
+ * Forgets the agent chat, so the next message starts a new one, and keeps the chosen agent and what
+ * the agent has seen. `reason` decides what the new chat is told: `/new` starts clean, a lost chat is
+ * given the earlier messages back.
+ */
+export function resetSession(key: string, reason: "new" | "chatGone" = "new"): void {
+    updateConversation(key, (state) => ({
+        ...state,
+        sessionId: undefined,
+        agent: undefined,
+        lastActiveAt: undefined,
+        openQuestionId: undefined,
+        openQuestionOptions: undefined,
+        openQuestionAskedOf: undefined,
+        closedChatReason: reason,
+    }));
 }
 
 export function chooseAgent(key: string, agent: string | undefined): void {
-    updateConversation(key, (state) => ({ chosenAgent: agent, contextFromId: state.contextFromId }));
+    updateConversation(key, (state) => ({
+        ...state,
+        chosenAgent: agent,
+        sessionId: undefined,
+        agent: undefined,
+        lastActiveAt: undefined,
+        openQuestionId: undefined,
+        openQuestionOptions: undefined,
+        openQuestionAskedOf: undefined,
+    }));
 }
 
-async function callRoute<T = CallResult>(route: string, params: Record<string, unknown>): Promise<T> {
+/** Sends one Local API call and answers its body; tests replace it. */
+export type AgentRouteCaller = (route: string, params: Record<string, unknown>) => Promise<unknown>;
+
+const defaultRouteCaller: AgentRouteCaller = async (route, params) => {
     const response = await NativeAPI.localApi(route, params as never);
-    const body = (await response.json().catch(() => ({}))) as T & { error?: string; message?: string };
+    const body = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
     if (!response.ok) {
         throw new Error(`${route} failed: ${body.error || body.message || `HTTP ${response.status}`}`);
     }
     return body;
+};
+
+let routeCaller: AgentRouteCaller = defaultRouteCaller;
+
+/** Replaces the Enconvo routes in tests; undefined goes back to the real ones. */
+export function setAgentRouteCaller(caller: AgentRouteCaller | undefined): void {
+    routeCaller = caller ?? defaultRouteCaller;
+}
+
+async function callRoute<T = CallResult>(route: string, params: Record<string, unknown>): Promise<T> {
+    return (await routeCaller(route, params)) as T;
 }
 
 /** The agents Enconvo offers, limited to the allowed ones when that list is set. */
@@ -81,12 +149,102 @@ async function settle(result: CallResult): Promise<CallResult> {
     return current;
 }
 
+/** What decides whether one message continues the saved chat, and what it is told. */
+export interface SessionPlan {
+    /** The agent chat to continue; undefined opens a new one. */
+    sessionId?: string;
+    /** Why a new chat opens; undefined when the message continues the saved chat. */
+    reason?: NewChatReason;
+    /** Whether the new chat is given what the old one answered, as a recap. */
+    recap: boolean;
+}
+
+/**
+ * Whether one message continues the saved agent chat or opens a new one, and why. A new chat is
+ * given the earlier messages back unless the user asked for a clean start with `/new`.
+ */
+export function planSession(state: FlowState, agent: string, idleHours: number, now = Date.now()): SessionPlan {
+    const idleMs = idleHours > 0 ? idleHours * 3_600_000 : 0;
+    const lastActive = state.lastActiveAt ? Date.parse(state.lastActiveAt) : NaN;
+    if (state.sessionId) {
+        if (state.agent !== agent) return { reason: "agentChanged", recap: true };
+        if (idleMs && Number.isFinite(lastActive) && now - lastActive > idleMs) return { reason: "idle", recap: true };
+        return { sessionId: state.sessionId, recap: false };
+    }
+    // No chat saved: `/new`, a chat Enconvo no longer has, or a conversation that never had one.
+    if (state.closedChatReason === "new") return { reason: "new", recap: false };
+    if (state.closedChatReason === "chatGone" || state.contextFromId !== undefined) {
+        return { reason: "chatGone", recap: true };
+    }
+    return { recap: false };
+}
+
+/** What one Teams message is, as far as how it reaches the agent goes. */
+export interface TurnFacts {
+    agent: string;
+    idleHours: number;
+    /** The sender's own words without the bot mention; empty for a bare @mention. */
+    text: string;
+    /** Whether the message itself carries files. */
+    hasFiles: boolean;
+    /** Whether messages the agent has not seen go with it. */
+    hasUnseen: boolean;
+    senderId: string;
+    senderName: string;
+    now?: number;
+}
+
+/** How one Teams message reaches the agent. */
+export interface TurnPlan extends SessionPlan {
+    /** Answer the agent's open question instead of starting a message. */
+    answer?: {
+        questionId: string;
+        /** The option the message picks, when it holds only that option's number. */
+        choice?: string;
+        /** Send the pick as the question's value; only possible when there is nothing else to pass on. */
+        asValues: boolean;
+    };
+    /** The agent asked someone else and someone else wrote: tell it so. */
+    fromSomeoneElse?: string;
+}
+
+/** The number a message holds, when it holds nothing else: "2" picks the second option. */
+export function onlyNumber(text: string): number | undefined {
+    const trimmed = text.trim();
+    return /^\d+$/.test(trimmed) ? Number(trimmed) : undefined;
+}
+
+/**
+ * Decides how one Teams message reaches the agent: as the answer to its open question, or as a
+ * message of its own. A bare @mention or a message with files is a turn of its own, and a message
+ * from someone other than the person asked still reaches the agent, with a note saying so.
+ */
+export function planTurn(state: FlowState, facts: TurnFacts): TurnPlan {
+    const plan: TurnPlan = { ...planSession(state, facts.agent, facts.idleHours, facts.now) };
+    if (!plan.sessionId) return plan;
+    const asked = state.openQuestionAskedOf;
+    if (state.openQuestionId && asked && facts.senderId && asked !== facts.senderId) {
+        plan.fromSomeoneElse = facts.senderName;
+    }
+    if (!state.openQuestionId || !facts.text.trim() || facts.hasFiles) return plan;
+    const index = onlyNumber(facts.text);
+    const choice = index === undefined ? undefined : state.openQuestionOptions?.[index - 1];
+    plan.answer = {
+        questionId: state.openQuestionId,
+        ...(choice ? { choice } : {}),
+        // The value answers the question outright only when nothing else goes with it. Someone else's
+        // pick is not the answer to the question, so it goes as words and keeps its note.
+        asValues: Boolean(choice) && !facts.hasUnseen && !plan.fromSomeoneElse,
+    };
+    return plan;
+}
+
 export interface TurnInput {
     key: string;
     agent: string;
-    /** The message as the agent should read it (sender names and context already added). */
+    /** The message as the agent should read it: senders, what it has not seen, the recap. */
     prompt: string;
-    /** The user's own words, used to answer an open question. */
+    /** The sender's own words, used to answer an open question. */
     text: string;
     title: string;
     instructions: string;
@@ -95,43 +253,67 @@ export interface TurnInput {
     files: string[];
     /** The stored id of this message: everything up to it has now reached the agent. */
     messageId: number;
+    senderId: string;
+    senderName: string;
+    /** Whether the message itself carries files. */
+    hasFiles: boolean;
+    /** Whether messages the agent has not seen are in the prompt. */
+    hasUnseen: boolean;
+    /** Whether the prompt carries notes (a read from Teams came up short, messages did not fit, …). */
+    hasNotes?: boolean;
+    /** The prompt for a new chat, by why the old one ended: the same message plus the recap. */
+    newChatPrompt?: (reason: NewChatReason) => string;
+}
+
+/** Sends one message to the agent, as the answer to its question or as a message of its own. */
+async function sendTurn(plan: TurnPlan, prompt: string, input: TurnInput): Promise<CallResult> {
+    if (plan.answer && plan.sessionId) {
+        return callRoute("agent/call/answer", {
+            sessionId: plan.sessionId,
+            questionId: plan.answer.questionId,
+            // The value answers the question outright, but only when nothing else goes with it.
+            ...(plan.answer.asValues && plan.answer.choice ? { values: [plan.answer.choice] } : { text: prompt }),
+        });
+    }
+    const params: Record<string, unknown> = { message: prompt };
+    if (input.files.length) params.context_files = input.files;
+    if (plan.sessionId) {
+        params.sessionId = plan.sessionId;
+    } else {
+        params.agentId = input.agent;
+        params.title = input.title.slice(0, 80);
+        params.instructions = input.instructions;
+    }
+    return callRoute("agent/call", params);
 }
 
 /** Sends one Teams message to the agent and returns the text to post back. */
 export async function runTurn(input: TurnInput, retried = false): Promise<string> {
     const state = getConversation(input.key);
-    const idleMs = input.idleHours > 0 ? input.idleHours * 3_600_000 : 0;
-    const idle = Boolean(idleMs && state.lastActiveAt && Date.now() - Date.parse(state.lastActiveAt) > idleMs);
-    const sessionId = state.sessionId && state.agent === input.agent && !idle ? state.sessionId : undefined;
+    const plan = planTurn(state, {
+        agent: input.agent,
+        idleHours: input.idleHours,
+        text: input.text,
+        hasFiles: input.hasFiles,
+        hasUnseen: input.hasUnseen,
+        senderId: input.senderId,
+        senderName: input.senderName,
+    });
+    // The value of a pick says nothing of what the prompt adds after it, so a prompt with notes is sent
+    // as words instead and the choice stays in the text.
+    if (plan.answer && input.hasNotes) plan.answer.asValues = false;
+    // A new chat is told what the old one answered; `/new` asks for none of it.
+    const prompt = plan.sessionId ? input.prompt : (input.newChatPrompt?.(plan.reason ?? "chatGone") ?? input.prompt);
 
     let result: CallResult;
-    if (sessionId && state.openQuestionId) {
-        const index = Number(input.text.trim()) - 1;
-        const chosen = state.openQuestionOptions?.[index];
-        result = await callRoute("agent/call/answer", {
-            sessionId,
-            questionId: state.openQuestionId,
-            ...(chosen ? { values: [chosen] } : { text: input.text }),
-        });
-    } else {
-        const params: Record<string, unknown> = { message: input.prompt };
-        if (input.files.length) params.context_files = input.files;
-        if (sessionId) {
-            params.sessionId = sessionId;
-        } else {
-            params.agentId = input.agent;
-            params.title = input.title.slice(0, 80);
-            params.instructions = input.instructions;
-        }
-        try {
-            result = await callRoute("agent/call", params);
-        } catch (error) {
-            if (!sessionId || retried) throw error;
-            // The saved chat may be gone; start a fresh one once.
-            log("WARN", `Saved chat ${sessionId} failed, starting a new one`, error);
-            resetSession(input.key);
-            return runTurn(input, true);
-        }
+    try {
+        result = await sendTurn(plan, prompt, input);
+    } catch (error) {
+        if (!plan.sessionId || retried) throw error;
+        // The saved chat may be gone; start a fresh one once, with the recap this time.
+        log("WARN", `Saved chat ${plan.sessionId} failed, starting a new one`, error);
+        resetSession(input.key, "chatGone");
+        return runTurn(input, true);
     }
 
     result = await settle(result);
@@ -153,14 +335,17 @@ export async function runTurn(input: TurnInput, retried = false): Promise<string
         reply = result.answer?.trim() || "(Agent không trả lời gì.)";
     }
 
+    // Reached only once the agent has the message, which is why the context marker moves here.
     updateConversation(input.key, (current) => ({
-        chosenAgent: current.chosenAgent,
+        ...current,
         sessionId: result.sessionId,
         agent: input.agent,
         lastActiveAt: new Date().toISOString(),
         openQuestionId,
         openQuestionOptions,
+        openQuestionAskedOf: result.question ? input.senderId : undefined,
         contextFromId: Math.max(current.contextFromId ?? 0, input.messageId),
+        closedChatReason: undefined,
     }));
     return reply;
 }

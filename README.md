@@ -23,8 +23,8 @@ Teams ──HTTPS──▶ Địa chỉ công khai (Cloudflare Tunnel, reverse p
   - Channel: một chat cho mỗi thread.
 
   Chi tiết ở [docs/conversations.md](docs/conversations.md).
-- **@mention trong nhóm:** mặc định bot chỉ trả lời khi được @mention. Nếu ứng dụng Teams có quyền RSC, agent nhận kèm các tin không @mention nó chưa thấy làm ngữ cảnh: channel nhận được mọi tin; group chat thì bot đọc bù các tin bỏ lỡ qua Microsoft Graph mỗi khi được @mention.
-- **Lưu mọi tin và tìm lại được:** mọi tin trong các chat có bot (kể cả tin không @mention, tin bot trả lời, file) được lưu vào SQLite. Agent tìm lại bằng từ khóa (có dấu hay không dấu) và theo nghĩa (embedding của Enconvo). Tin xóa trên Teams cũng bị xóa khỏi kho. Chi tiết ở [docs/conversations.md](docs/conversations.md#kho-tin-và-tìm-kiếm).
+- **@mention trong nhóm:** mặc định bot chỉ trả lời khi được @mention. Với quyền RSC và app được cài lại trong đúng nơi đó (chủ nhóm đồng ý quyền), Teams gửi bot **mọi tin** ở cả channel lẫn group chat, nên agent nhận kèm các tin không @mention nó chưa thấy làm ngữ cảnh. Đọc bù qua Microsoft Graph (khi được @mention và ở nền) vẫn giữ làm lưới an toàn cho tin tới lúc máy tắt, máy ngủ, tunnel đứt hoặc tin có trước khi cài bot. Chi tiết và cách kiểm ở [docs/conversations.md](docs/conversations.md#kiểm-một-nhóm-có-đang-nhận-đủ-tin-không).
+- **Lưu mọi tin và tìm lại được:** mọi tin trong các chat có bot (kể cả tin không @mention, tin bot trả lời, file) được lưu vào SQLite. Agent tìm lại bằng từ khóa (có dấu hay không dấu) và theo nghĩa (embedding của Enconvo), trong chính cuộc trò chuyện đó. Tin xóa trên Teams cũng bị xóa khỏi kho. Chi tiết ở [docs/conversations.md](docs/conversations.md#kho-tin-và-tìm-kiếm).
 - **Hỏi đáp với agent:** khi agent hỏi lại, bot đưa câu hỏi vào Teams. Người dùng trả lời bằng số thứ tự hoặc bằng lời.
 - **An toàn:**
   - Kiểm tra chữ ký Microsoft trên mọi yêu cầu, từ chối yêu cầu giả.
@@ -68,8 +68,9 @@ Dừng bot: chạy **Stop Teams Bot**.
 | Default agent | Trợ lý chính | Agent trả lời khi cuộc trò chuyện chưa chọn agent khác. |
 | Allowed agents | (tất cả) | Các agent được phép chọn bằng `/agent`. |
 | Allowed users | (trống = từ chối tất cả) | Object ID của người được dùng bot, ngăn cách bằng dấu phẩy. |
-| Require @mention in groups and channels | Bật | Trong nhóm và channel, chỉ trả lời tin có @mention bot. |
-| Messages to fetch from Teams | 50 | Group chat chỉ gửi bot tin @mention. Khi được @mention, bot đọc tối đa từng này tin nó bỏ lỡ qua Microsoft Graph; agent cũng tải được từng này tin cũ hơn mỗi lần tìm. Cần Tenant ID và quyền RSC. 0 = tắt. |
+| Require @mention in groups and channels | Bật | Trong nhóm và channel, chỉ trả lời tin có @mention bot. Setting này chỉ quyết định bot có trả lời; nó không quyết định Teams gửi tin nào. |
+| Auto-fetch group chat context | Bật | Đọc bù tin group chat bot bỏ lỡ qua Microsoft Graph: khi được @mention và ở nền. Tắt thì agent chỉ thấy những tin Teams gửi tới. Khi Teams đã gửi đủ tin, phần này chỉ còn che tin tới lúc máy tắt, máy ngủ, tunnel đứt; đọc dở vì chạm trần thì vòng nền đi nốt phần còn lại. |
+| Messages to fetch from Teams | 50 | Số tin tối đa bot đọc từ Teams **mỗi lần**: tin group chat bỏ lỡ khi được @mention, phần đọc tiếp ở nền, và tin cũ agent tải về khi tìm. Tối đa 200. 0 = không đọc gì. Cần Tenant ID và quyền RSC. |
 | Keep messages (days) | 0 | Số ngày giữ tin trong kho. 0 = giữ mãi. |
 | Keep files (days) | 90 | Số ngày giữ file đã tải về; sau đó chỉ còn tên và link. 0 = giữ mãi. |
 | New chat after idle hours | 0 | Sau bao nhiêu giờ không dùng thì tự bắt đầu chat mới. 0 = không bao giờ. |
@@ -84,7 +85,7 @@ Dừng bot: chạy **Stop Teams Bot**.
 | `/new` | Bắt đầu cuộc trò chuyện mới; agent đang chọn được giữ nguyên. |
 | `/agents` | Xem các agent được phép (dấu ✅ là agent đang dùng). |
 | `/agent <số hoặc tên>` | Chuyển agent cho cuộc trò chuyện này, đồng thời bắt đầu chat mới. |
-| `/status` | Xem agent đang dùng, nơi chat, trạng thái cuộc trò chuyện và số tin ngữ cảnh đang chờ. |
+| `/status` | Xem agent đang dùng, nơi chat, cuộc trò chuyện đang tiếp tục hay chưa, số tin đã lưu (ở đây và tất cả); ở group chat và channel thêm dòng **Đọc mọi tin** cho biết quyền RSC đã được cấp chưa. |
 | `/help` | Xem danh sách lệnh. |
 
 Trong group chat và channel, @mention bot trước lệnh, ví dụ `@Kim /agents`.
@@ -99,7 +100,7 @@ Trong group chat và channel, @mention bot trước lệnh, ví dụ `@Kim /agen
 
 - [docs/azure-setup.md](docs/azure-setup.md): tạo Azure Bot và cài bot vào Teams.
 - [docs/public-url.md](docs/public-url.md): đưa bot ra internet, đổi máy, chạy nhiều máy.
-- [docs/conversations.md](docs/conversations.md): ngữ cảnh hội thoại trong từng loại chat, @mention, RSC.
+- [docs/conversations.md](docs/conversations.md): ngữ cảnh hội thoại trong từng loại chat, @mention, RSC, cách kiểm một nhóm có nhận đủ tin không.
 - [docs/migrate-from-hermes.md](docs/migrate-from-hermes.md): chuyển từ Hermes Agent sang plugin này.
 - [docs/development.md](docs/development.md): cấu trúc mã, kiểm thử, build, phát hành.
 - [docs/troubleshooting.md](docs/troubleshooting.md): xử lý sự cố.

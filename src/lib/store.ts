@@ -26,6 +26,21 @@ export interface ConversationState {
     openQuestionOptions?: string[];
     /** Messages up to this id have already reached the agent. */
     contextFromId?: number;
+    /**
+     * Group chats only: everything sent after this time has been read from Teams completely, so the
+     * next gap read stops there. A read that failed or hit its limit leaves it where it was, so what
+     * it missed is read again next turn instead of being lost behind newer messages.
+     */
+    gapFilledUntil?: string;
+    /**
+     * Group chats only: a gap read stopped before its end, and the rest is read below this time — by
+     * the background worker, one stretch a pass, or by the next @mention.
+     */
+    gapResumeBefore?: string;
+    /** The newest message time of the stretch below `gapResumeBefore`; the boundary moves up to it once that stretch is read. */
+    gapResumeTop?: string;
+    /** The Teams id of the person the agent's open question was asked of. */
+    openQuestionAskedOf?: string;
 }
 
 export interface ConversationInfo {
@@ -83,6 +98,18 @@ export interface Chunk {
     text: string;
     messageIds: number[];
 }
+
+export interface ContextWindow {
+    messages: StoredMessage[];
+    /** Messages of the window that did not fit in the character budget. */
+    skipped: number;
+}
+
+/** A context window that is also the plain array of its messages, for callers written against 1.2. */
+export type ContextResult = StoredMessage[] & ContextWindow;
+
+/** Most messages one context window looks at, newest first; `skipped` still counts the rest. */
+const CONTEXT_SCAN_LIMIT = 200;
 
 /** Lowercase, no diacritics, đ→d: what both full-text indexes see. */
 export function normalize(text: string): string {
@@ -465,28 +492,118 @@ export class Store {
     }
 
     /**
-     * What the agent hasn't seen yet in this conversation: other people's messages
-     * after `afterId` and before `beforeId`, newest kept within `maxChars`.
+     * What the agent hasn't seen yet in this conversation: other people's messages archived after
+     * `afterId` and sent no earlier than it, before `beforeId`; oldest first, newest kept within
+     * `maxChars`.
+     *
+     * Both cuts matter. By id, nothing archived before the anchor comes back, and the anchor can stay
+     * the id 1.2 stored (`contextFromId`). By send time, messages read back from Teams long after they
+     * were sent (older text, newer id) stay out instead of arriving as if they were new — except the
+     * ones a gap read archived during this very turn (`id > beforeId`): those are what the agent has
+     * not seen yet, so they belong in this window.
+     *
+     * `skipped` says how many messages of the window did not fit, and a newest message taller than
+     * the whole budget is shortened instead of leaving the agent without context. The answer is also
+     * an array of `messages`, for the code written against 1.2.
      */
-    contextSince(key: string, afterId: number | undefined, beforeId: number, maxChars: number): StoredMessage[] {
+    contextSince(key: string, afterId: number | undefined, beforeId: number, maxChars: number): ContextResult {
+        const where: string[] = ["m.conversation_key = ?", "m.from_bot = 0", "m.deleted_at IS NULL"];
+        const params: SQLInputValue[] = [key];
+        if (afterId !== undefined) {
+            where.push("m.id > ?");
+            params.push(afterId);
+            // An anchor gone from the archive (retention) leaves the archive order to go by.
+            const after = this.anchorOf(afterId);
+            if (after) {
+                // Sent after the anchor, or archived during this turn: `fillChatGap` stores the messages
+                // missed before an @mention with newer ids and older send times, and they are new to the agent.
+                where.push("(m.created_at >= ? OR m.id > ?)");
+                params.push(after.at, beforeId);
+            }
+        }
+        this.beforeWhere(where, params, beforeId);
+        const { messages, total } = this.window(where, params, maxChars);
+        return Object.assign(messages, { messages, skipped: total - messages.length });
+    }
+
+    /**
+     * What the agent has already seen in this conversation, for the recap of a new chat: the last
+     * messages up to `uptoId` (the agent's `contextFromId`), the bot's own replies (archived after it),
+     * and what a gap read brought in with an older send time. Everything before `beforeId` (the message
+     * being handled), oldest first and newest kept within `maxChars`.
+     *
+     * It ends exactly where `contextSince` begins, so no message reaches the agent twice. A chat with no
+     * anchor has seen nothing: it is all unseen, and the recap is empty.
+     */
+    recentMessages(key: string, uptoId: number | undefined, beforeId: number, maxChars: number): StoredMessage[] {
+        if (uptoId === undefined) return [];
+        const where: string[] = ["m.conversation_key = ?", "m.deleted_at IS NULL", "m.id < ?"];
+        const params: SQLInputValue[] = [key, beforeId];
+        const anchor = this.anchorOf(uptoId);
+        if (anchor) {
+            where.push("(m.id <= ? OR m.from_bot = 1 OR m.created_at < ?)");
+            params.push(uptoId, anchor.at);
+        } else {
+            // The anchor is gone from the archive (retention): only the bot's own words go with its id.
+            where.push("(m.id <= ? OR m.from_bot = 1)");
+            params.push(uptoId);
+        }
+        return this.window(where, params, maxChars).messages;
+    }
+
+    /** Adds "sent before `beforeId`" by send time, falling back to archive order when it is gone. */
+    private beforeWhere(where: string[], params: SQLInputValue[], beforeId: number): void {
+        const before = this.anchorOf(beforeId);
+        if (before) {
+            where.push("(m.created_at < ? OR (m.created_at = ? AND m.id < ?))");
+            params.push(before.at, before.at, before.id);
+        } else {
+            where.push("m.id < ?");
+            params.push(beforeId);
+        }
+    }
+
+    /** Send time and archive id of one message, for cutting a context window by time. */
+    private anchorOf(id: number): { at: string; id: number } | undefined {
+        const row = this.db.prepare("SELECT id, created_at FROM messages WHERE id = ?").get(id) as Row | undefined;
+        return row ? { at: String(row.created_at), id: Number(row.id) } : undefined;
+    }
+
+    /**
+     * The newest messages that fit in `maxChars`, oldest first, plus how many matched in all.
+     * A newest message taller than the whole budget is shortened, not dropped, so a pasted log or a
+     * long meeting note still reaches the agent.
+     */
+    private window(where: string[], params: SQLInputValue[], maxChars: number): { messages: StoredMessage[]; total: number } {
+        const condition = where.join(" AND ");
+        const counted = this.db.prepare(`SELECT COUNT(*) AS n FROM messages m WHERE ${condition}`).get(...params) as Row;
         const rows = this.db
             .prepare(
-                `${Store.SELECT_MESSAGES}
-                 WHERE m.conversation_key = ? AND m.id > ? AND m.id < ? AND m.from_bot = 0 AND m.deleted_at IS NULL
-                 ORDER BY m.id DESC LIMIT 200`,
+                `${Store.SELECT_MESSAGES} WHERE ${condition}
+                 ORDER BY m.created_at DESC, m.id DESC LIMIT ${CONTEXT_SCAN_LIMIT}`,
             )
-            .all(key, afterId ?? 0, beforeId) as Row[];
+            .all(...params) as Row[];
         const kept: StoredMessage[] = [];
         let chars = 0;
         for (const row of rows) {
             const message = this.toMessage(row);
             const size = message.senderName.length + message.text.length + 4;
-            if (chars + size > maxChars) break;
-            chars += size;
-            kept.unshift(message);
+            if (chars + size <= maxChars) {
+                chars += size;
+                kept.unshift(message);
+                continue;
+            }
+            if (!kept.length && maxChars > 0) {
+                const room = maxChars - message.senderName.length - 4 - 1;
+                if (room >= 1) {
+                    message.text = `${message.text.slice(0, room)}…`;
+                    kept.unshift(message);
+                }
+            }
+            break;
         }
         this.attachFiles(kept);
-        return kept;
+        return { messages: kept, total: Number(counted.n) };
     }
 
     /** Messages around one message in its conversation by the time they were sent, oldest first. */
@@ -512,11 +629,21 @@ export class Store {
         return messages;
     }
 
-    /** When the newest message from a person (not the bot) in this conversation was sent. */
-    newestFromPeopleAt(key: string): string | undefined {
-        const row = this.db
-            .prepare("SELECT MAX(created_at) AS at FROM messages WHERE conversation_key = ? AND from_bot = 0")
-            .get(key) as Row | undefined;
+    /**
+     * When the newest message from a person (not the bot) in this conversation was sent, leaving out
+     * the one with `excludeActivityId`: the message being handled is archived before the gap read starts,
+     * and counting it would stop that read at itself.
+     */
+    newestFromPeopleAt(key: string, excludeActivityId?: string): string | undefined {
+        const row = (
+            excludeActivityId
+                ? this.db
+                      .prepare(
+                          "SELECT MAX(created_at) AS at FROM messages WHERE conversation_key = ? AND from_bot = 0 AND (activity_id IS NULL OR activity_id <> ?)",
+                      )
+                      .get(key, excludeActivityId)
+                : this.db.prepare("SELECT MAX(created_at) AS at FROM messages WHERE conversation_key = ? AND from_bot = 0").get(key)
+        ) as Row | undefined;
         return (row?.at as string | null) ?? undefined;
     }
 
@@ -524,6 +651,23 @@ export class Store {
     oldestAt(key: string): string | undefined {
         const row = this.db.prepare("SELECT MIN(created_at) AS at FROM messages WHERE conversation_key = ?").get(key) as Row | undefined;
         return (row?.at as string | null) ?? undefined;
+    }
+
+    /**
+     * How many messages of this conversation were sent in (after, before). A gap read that stopped at its
+     * limit uses this to tell a stretch Teams already delivered from one nobody has read.
+     */
+    countBetween(key: string, after: string, before: string): number {
+        const row = this.db
+            .prepare("SELECT COUNT(*) AS n FROM messages WHERE conversation_key = ? AND created_at > ? AND created_at < ?")
+            .get(key, after, before) as Row;
+        return Number(row.n);
+    }
+
+    /** Names of the files already kept for one message, so a repeat delivery does not store them twice. */
+    fileNames(messageId: number): string[] {
+        const rows = this.db.prepare("SELECT name FROM files WHERE message_id = ?").all(messageId) as Row[];
+        return rows.map((row) => String(row.name));
     }
 
     countMessages(key?: string): number {
@@ -550,8 +694,15 @@ export class Store {
         const parts: string[] = ["m.deleted_at IS NULL"];
         const params: SQLInputValue[] = [];
         if (filters.conversation) {
-            parts.push("(m.conversation_key = ? OR c.name LIKE ? OR c.chat_id = ?)");
-            params.push(filters.conversation, `%${filters.conversation}%`, filters.conversation);
+            // A settled key (what history.ts passes) means that conversation only: a chat named like it
+            // must not come along. Anything else is still matched by name, as browsing has always done.
+            if (this.getConversationInfo(filters.conversation)) {
+                parts.push("m.conversation_key = ?");
+                params.push(filters.conversation);
+            } else {
+                parts.push("(m.conversation_key = ? OR c.name LIKE ? OR c.chat_id = ?)");
+                params.push(filters.conversation, `%${filters.conversation}%`, filters.conversation);
+            }
         }
         if (filters.sender) {
             parts.push("m.sender_name LIKE ?");

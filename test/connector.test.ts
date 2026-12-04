@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readChatMessages } from "../src/lib/connector.ts";
+import { MAX_RETRY_WAIT_MS, PAGE_DELAY_MS, readChatMessages } from "../src/lib/connector.ts";
 
 const credentials = { appId: "app", appPassword: "secret", tenantId: "tenant" };
 const message = (minute: number) => ({ id: String(minute), createdDateTime: `2026-12-03T10:${String(minute).padStart(2, "0")}:00.5Z` });
@@ -37,4 +37,90 @@ test("readChatMessages honours the limit and asks for messages before a time", a
 
 test("readChatMessages needs the Tenant ID", async () => {
     await assert.rejects(readChatMessages({ ...credentials, tenantId: "" }, "c", { limit: 5 }), /Tenant ID/);
+});
+
+/** Serves a token, then one answer per Graph request in turn, and records the URLs asked for. */
+function fakeSequence(steps: Array<() => Response>): string[] {
+    const urls: string[] = [];
+    let index = 0;
+    globalThis.fetch = (async (input: string | URL) => {
+        const url = String(input);
+        if (url.includes("login.microsoftonline.com")) return Response.json({ access_token: "t", expires_in: 3600 });
+        urls.push(url);
+        const step = steps[Math.min(index++, steps.length - 1)];
+        return step();
+    }) as typeof fetch;
+    return urls;
+}
+
+/** Collects the times the read asked to wait, so no test really waits. */
+function waits() {
+    const sleeps: number[] = [];
+    return { sleeps, sleep: async (ms: number) => void sleeps.push(ms) };
+}
+
+const page = (messages: Array<ReturnType<typeof message>>, next?: string) => () =>
+    Response.json({ value: messages, "@odata.nextLink": next });
+const refused = (status: number, retryAfter?: string) => () =>
+    Response.json(
+        { error: { code: status === 429 ? "TooManyRequests" : status === 503 ? "ServiceUnavailable" : "Forbidden" } },
+        { status, headers: retryAfter === undefined ? {} : { "retry-after": retryAfter } },
+    );
+
+const chat = "19:c@thread.v2";
+const nextPage = "https://graph.microsoft.com/v1.0/chats/c/messages?page=2";
+
+test("readChatMessages waits as Teams asks after a 429, then reads the page", async () => {
+    const urls = fakeSequence([refused(429, "2"), page([message(50), message(40)])]);
+    const { sleeps, sleep } = waits();
+    const result = await readChatMessages(credentials, chat, { limit: 10, sleep });
+    assert.deepEqual(result.messages.map((m) => m.id), ["50", "40"]);
+    assert.equal(result.incomplete, false);
+    assert.equal(result.more, false);
+    assert.equal(urls.length, 2);
+    assert.deepEqual(sleeps, [2000]);
+});
+
+test("readChatMessages cuts the wait Teams asks for", async () => {
+    const urls = fakeSequence([refused(503, "3600"), page([message(50)])]);
+    const { sleeps, sleep } = waits();
+    const result = await readChatMessages(credentials, chat, { limit: 5, sleep });
+    assert.deepEqual(result.messages.map((m) => m.id), ["50"]);
+    assert.equal(result.incomplete, false);
+    assert.equal(urls.length, 2);
+    assert.deepEqual(sleeps, [MAX_RETRY_WAIT_MS]);
+});
+
+test("readChatMessages tries a refusing page twice, then says it is incomplete", async () => {
+    const urls = fakeSequence([refused(503, "1"), refused(503, "1"), refused(503, "1")]);
+    const { sleeps, sleep } = waits();
+    const result = await readChatMessages(credentials, chat, { limit: 5, sleep });
+    assert.deepEqual(result.messages, []);
+    assert.equal(result.incomplete, true);
+    assert.equal(urls.length, 3);
+    assert.deepEqual(sleeps, [1000, 1000]);
+});
+
+test("readChatMessages keeps the pages it read when a later page fails", async () => {
+    const urls = fakeSequence([page([message(50), message(40)], nextPage), refused(403)]);
+    const { sleeps, sleep } = waits();
+    const result = await readChatMessages(credentials, chat, { limit: 10, sleep });
+    assert.deepEqual(result.messages.map((m) => m.id), ["50", "40"]);
+    assert.equal(result.incomplete, true);
+    assert.equal(result.more, false);
+    assert.equal(urls.length, 2);
+    assert.deepEqual(sleeps, [PAGE_DELAY_MS]);
+});
+
+test("readChatMessages pauses between one page and the next", async () => {
+    fakeSequence([
+        page([message(50)], nextPage),
+        page([message(40)], "https://graph.microsoft.com/v1.0/chats/c/messages?page=3"),
+        page([message(30)]),
+    ]);
+    const { sleeps, sleep } = waits();
+    const result = await readChatMessages(credentials, chat, { limit: 10, sleep });
+    assert.deepEqual(result.messages.map((m) => m.id), ["50", "40", "30"]);
+    assert.equal(result.incomplete, false);
+    assert.deepEqual(sleeps, [PAGE_DELAY_MS, PAGE_DELAY_MS]);
 });
