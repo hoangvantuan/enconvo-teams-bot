@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.1 — 2026-12-04
+
+- **Nhật ký đo lường `events.jsonl`** (cạnh `teams.db`): mỗi lượt trả lời ghi một dòng gồm thời gian (tổng, đọc bù, agent), kết quả hoặc lỗi kèm lý do, chat tiếp tục hay mở mới và vì sao, có tóm tắt chat cũ không, số tin chưa thấy và số tin không vừa prompt, kết quả đọc bù, số dòng ghi chú, độ dài prompt và câu trả lời. Lệnh `/…`, mỗi lần agent gọi `teams_bot/history` và reaction cũng được ghi. File không chứa nội dung tin nhắn; quá 20 MB thì xoay vòng sang `events.jsonl.1`. Xem `docs/development.md`.
+- Lượt trả lời mà gửi về Teams bị lỗi vẫn được ghi, đánh dấu `reply_failed`, để đếm được những lần người dùng không nhận được gì.
+- **Reaction không còn bị bỏ qua:** reaction thêm hay bỏ trên một tin (kể cả câu trả lời của bot) được ghi vào nhật ký đo lường, thay cho dòng "Ignored a messageReaction activity" trong log.
+
 ## 1.3.0 — 2026-12-04
 
 - **Group chat: Teams gửi cả tin không @mention.** Gói đã khai báo `ChatMessage.Read.Chat` từ trước; điều còn thiếu là app phải được cài lại (hoặc gỡ rồi thêm lại) trong đúng nhóm và chủ nhóm đồng ý quyền, đúng điều kiện Microsoft nêu. Sau khi tạo lại app ngày 2026-12-04, tin không @mention vào kho ngay khi gửi. Đọc bù qua Microsoft Graph (khi @mention và ở nền) giữ nguyên, giờ là lưới an toàn cho tin tới lúc máy tắt, máy ngủ, tunnel đứt và tin có trước khi cài bot. Tài liệu sửa lại theo hành vi này.

@@ -1,6 +1,7 @@
 import { NativeAPI } from "@enconvo/api";
 import { getStore } from "./archive.js";
 import { log } from "./config.js";
+import { shortError } from "./events.js";
 import type { ConversationState, Kind, Store } from "./store.js";
 import type { AgentOption } from "./teams.js";
 
@@ -263,6 +264,20 @@ export interface TurnInput {
     hasNotes?: boolean;
     /** The prompt for a new chat, by why the old one ended: the same message plus the recap. */
     newChatPrompt?: (reason: NewChatReason) => string;
+    /** Told how the turn went, for the events file; never throws into the turn. */
+    report?: (report: TurnReport) => void;
+}
+
+/** How one turn reached the agent and how it ended, as far as the events file goes. */
+export interface TurnReport {
+    chat: "continued" | "new";
+    newChatReason?: NewChatReason;
+    retriedNewChat: boolean;
+    answeredQuestion: boolean;
+    promptChars: number;
+    /** answered · question · failed · stopped · timeout · empty */
+    outcome: string;
+    error?: string;
 }
 
 /** Sends one message to the agent, as the answer to its question or as a message of its own. */
@@ -320,19 +335,37 @@ export async function runTurn(input: TurnInput, retried = false): Promise<string
     if (!result.sessionId) throw new Error("agent/call returned no sessionId");
 
     let reply: string;
+    let outcome: string;
     let openQuestionId: string | undefined;
     let openQuestionOptions: string[] | undefined;
     if (result.question) {
+        outcome = "question";
         const { text, options } = formatQuestion(result.question);
         openQuestionId = result.question.questionId || result.question.id;
         openQuestionOptions = options;
         reply = [result.answer, text].filter(Boolean).join("\n\n");
     } else if (result.status === "failed" || result.status === "stopped") {
+        outcome = result.status;
         reply = `⚠️ Agent ${result.status === "failed" ? "gặp lỗi" : "đã dừng"}: ${result.error || result.note || "không rõ lý do"}`;
     } else if (result.status === "running" || result.status === "queued") {
+        outcome = "timeout";
         reply = "⏳ Agent vẫn đang làm sau 30 phút. Mở chat trong Enconvo để xem tiếp.";
     } else {
+        outcome = result.answer?.trim() ? "answered" : "empty";
         reply = result.answer?.trim() || "(Agent không trả lời gì.)";
+    }
+    try {
+        input.report?.({
+            chat: plan.sessionId ? "continued" : "new",
+            newChatReason: plan.sessionId ? undefined : plan.reason,
+            retriedNewChat: retried,
+            answeredQuestion: Boolean(plan.answer && plan.sessionId),
+            promptChars: plan.answer?.asValues ? 0 : prompt.length,
+            outcome,
+            error: outcome === "failed" || outcome === "stopped" ? shortError(result.error || result.note || "") || undefined : undefined,
+        });
+    } catch {
+        // Measuring must never break the turn.
     }
 
     // Reached only once the agent has the message, which is why the context marker moves here.

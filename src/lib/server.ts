@@ -1,9 +1,10 @@
 import { randomUUID } from "crypto";
 import http from "http";
-import { chooseAgent, getConversation, listAgents, type NewChatReason, planTurn, resetSession, runTurn, store } from "./agent.js";
+import { chooseAgent, getConversation, listAgents, type NewChatReason, planTurn, resetSession, runTurn, store, type TurnReport } from "./agent.js";
 import { closeStore, fillChatGap, recordChange, recordIncoming, recordReply, startArchiveWorker, stopArchiveWorker } from "./archive.js";
 import { AuthError, verifyBotFrameworkToken } from "./auth.js";
 import { type BotConfig, loadConfig, log, missingSettings } from "./config.js";
+import { recordEvent, shortError } from "./events.js";
 import { checkMessageAccess, type ConversationRef, type Credentials, getBotToken, sendText, sendTyping } from "./connector.js";
 import type { ConversationInfo, StoredMessage } from "./store.js";
 import {
@@ -245,7 +246,18 @@ function toContextMessage(message: StoredMessage): ContextMessage {
     };
 }
 
+function tenantOf(activity: Activity): string | undefined {
+    return activity.conversation?.tenantId || activity.channelData?.tenant?.id;
+}
+
+/** Whether the activity comes from a tenant other than the bot's own, when both are known. */
+function fromOtherTenant(config: BotConfig, activity: Activity): boolean {
+    const tenant = tenantOf(activity);
+    return Boolean(config.tenantId && tenant && tenant.toLowerCase() !== config.tenantId.toLowerCase());
+}
+
 export async function handleMessage(config: BotConfig, activity: Activity): Promise<void> {
+    const startedAt = Date.now();
     const credentials = credentialsOf(config);
     const { sendText, sendTyping } = state.transport ?? defaultTransport;
     const kind = conversationKind(activity);
@@ -255,9 +267,8 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
     const userName = activity.from?.name || "Teams user";
     const botName = activity.recipient?.name || "Bot";
 
-    const tenant = activity.conversation?.tenantId || activity.channelData?.tenant?.id;
-    if (config.tenantId && tenant && tenant.toLowerCase() !== config.tenantId.toLowerCase()) {
-        log("WARN", `Ignored a message from another tenant (${tenant})`);
+    if (fromOtherTenant(config, activity)) {
+        log("WARN", `Ignored a message from another tenant (${tenantOf(activity)})`);
         return;
     }
 
@@ -268,8 +279,16 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
     const readGap = deps.fillChatGap ?? fillChatGap;
     const archive = store();
     const { id: messageId, info, files } = await record(credentials, activity);
+    // Only a failed send counts as a reply the person never saw; a failed archive write after it does not.
+    let sendError: string | undefined;
     const reply = async (text: string) => {
-        const ids = await sendText(credentials, ref, text);
+        let ids: string[];
+        try {
+            ids = await sendText(credentials, ref, text);
+        } catch (error) {
+            sendError = shortError(error);
+            throw error;
+        }
         saveReply(info, ids, botName, text);
     };
 
@@ -291,13 +310,27 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
     const command = parseCommand(text);
     if (command) {
         let answer: string;
+        let ok = true;
         try {
             answer = await runCommand(command, config, key, kind, () => describeMessageAccess(credentials, info));
         } catch (error) {
+            ok = false;
             recordError(`Command /${command.name} failed`, error);
             answer = `⚠️ Lệnh lỗi: ${error instanceof Error ? error.message : String(error)}`;
         }
-        await reply(answer);
+        try {
+            await reply(answer);
+        } finally {
+            recordEvent(() => ({
+                type: "command",
+                conversation: key,
+                kind,
+                name: command.name,
+                ok,
+                reply_failed: sendError !== undefined || undefined,
+                ms_total: Date.now() - startedAt,
+            }));
+        }
         return;
     }
 
@@ -317,23 +350,39 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
     // while the bot was off, asleep, or cut off by its tunnel.
     // Only now, so a command or a refused message never waits on Graph, and the person sees typing first.
     let gapNote: string | undefined;
+    const gapFacts: { ms?: number; added?: number; truncated?: boolean; failed?: boolean } = {};
     if (shouldFillGap(config, kind, activity)) {
+        const gapStart = Date.now();
         try {
             const gap = await readGap(credentials, activity, config.fetchMessages);
+            gapFacts.added = gap.added;
+            gapFacts.truncated = gap.truncated || undefined;
             if (gap.added) log("INFO", `Read ${gap.added} missed group chat messages from Teams`);
             if (gap.truncated) {
                 gapNote = missingNote(key, "some older messages of this chat were not read (the read limit, or Teams refused).");
             }
         } catch (error) {
+            gapFacts.failed = true;
             log("WARN", "Reading missed group chat messages from Teams failed", error);
             gapNote = missingNote(key, "reading what this chat got while the bot was away failed, so messages may be missing.");
         }
+        gapFacts.ms = Date.now() - gapStart;
     }
 
     let answer: string;
+    let agentId = "";
+    let report: TurnReport | undefined;
+    let callError: string | undefined;
+    let unseenCount = 0;
+    let skippedCount = 0;
+    let noteCount = 0;
+    let fileCount = 0;
+    let agentStart: number | undefined;
+    let recapMessages: () => number | undefined = () => undefined;
     try {
         const conversation = getConversation(key);
         const agent = effectiveAgent(config, conversation.chosenAgent);
+        agentId = agent;
         // 1:1 chats have one speaker, so there is nothing unseen to add.
         const window = kind === "personal" ? undefined : archive.contextSince(key, conversation.contextFromId, messageId, CONTEXT_MAX_CHARS);
         const unseen: StoredMessage[] = window ?? [];
@@ -363,6 +412,9 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
             .map((f) => f.path)
             .filter((p): p is string => Boolean(p))
             .slice(-CONTEXT_MAX_FILES);
+        unseenCount = unseen.length;
+        skippedCount = skipped;
+        fileCount = filePaths.length;
         const link = archive.getMessages([messageId])[0]?.link;
         const body = [
             said,
@@ -372,6 +424,7 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
             .filter(Boolean)
             .join(" ");
         let recap: ContextMessage[] | undefined;
+        recapMessages = () => recap?.length;
         // The recap stops where the unseen messages begin, so no message reaches the agent twice.
         const renderPrompt = (withRecap: boolean, promptNotes: string[]) =>
             composePrompt(kind, userName, body, unseen.map(toContextMessage), {
@@ -382,6 +435,7 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
                     : [],
                 notes: promptNotes,
             });
+        agentStart = Date.now();
         answer = await runTurn({
             key,
             agent,
@@ -398,15 +452,65 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
             hasUnseen: unseen.length > 0,
             hasNotes: turnNotes.length > 0,
             newChatPrompt: (reason: NewChatReason) => renderPrompt(reason !== "new", notes),
+            report: (facts) => {
+                report = facts;
+                noteCount = (facts.chat === "continued" ? turnNotes : notes).length;
+            },
         });
     } catch (error) {
+        callError = shortError(error);
         recordError("Agent turn failed", error);
         answer = `⚠️ Không gọi được agent trong Enconvo: ${error instanceof Error ? error.message : String(error)}`;
     } finally {
         typing = false;
     }
-    await reply(answer);
-    state.status.messagesHandled += 1;
+    const agentMs = agentStart === undefined ? undefined : Date.now() - agentStart;
+    try {
+        await reply(answer);
+        state.status.messagesHandled += 1;
+    } finally {
+        recordEvent(() => ({
+            type: "turn",
+            conversation: key,
+            kind,
+            message_id: messageId,
+            agent: agentId,
+            outcome: callError !== undefined ? "error" : (report?.outcome ?? "error"),
+            error: callError ?? report?.error,
+            reply_failed: sendError !== undefined || undefined,
+            reply_error: sendError,
+            ms_total: Date.now() - startedAt,
+            ms_gap: gapFacts.ms,
+            ms_agent: agentMs,
+            chat: report?.chat,
+            new_chat_reason: report?.newChatReason,
+            recap_messages: report?.chat === "new" ? (recapMessages() ?? 0) : undefined,
+            retried_new_chat: report?.retriedNewChat || undefined,
+            answered_question: report?.answeredQuestion || undefined,
+            unseen: unseenCount,
+            skipped: skippedCount,
+            gap_added: gapFacts.added,
+            gap_truncated: gapFacts.truncated,
+            gap_failed: gapFacts.failed,
+            notes: noteCount,
+            prompt_chars: report?.promptChars,
+            files: fileCount,
+            reply_chars: answer.length,
+        }));
+    }
+}
+
+/** A reaction added or removed, for the events file; the reacted message is found by its Teams id. */
+export function reactionEvent(activity: Activity) {
+    return {
+        type: "reaction" as const,
+        conversation: conversationKey(activity),
+        kind: conversationKind(activity),
+        message_activity_id: activity.replyToId,
+        added: (activity.reactionsAdded ?? []).map((r) => r.type ?? "?"),
+        removed: (activity.reactionsRemoved ?? []).map((r) => r.type ?? "?"),
+        user_id: (activity.from?.aadObjectId || activity.from?.id || "").toLowerCase() || undefined,
+    };
 }
 
 const defaultTransport: Transport = { sendText, sendTyping };
@@ -467,6 +571,8 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse): P
             const applied = recordChange(activity);
             log("INFO", `${activity.type} (${activity.channelData?.eventType ?? "?"}) for message ${activity.id}: ${applied ? "applied" : "not in the archive"}`);
         });
+    } else if (activity.type === "messageReaction") {
+        if (!fromOtherTenant(config, activity)) recordEvent(() => reactionEvent(activity));
     } else {
         log("INFO", `Ignored a ${activity.type} activity`);
     }

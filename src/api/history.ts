@@ -1,5 +1,6 @@
 import { getStore, loadOlderMessages, searchHistory } from "../lib/archive.js";
 import { loadConfig } from "../lib/config.js";
+import { recordEvent, shortError } from "../lib/events.js";
 
 /** Parameters for searching the Teams archive. */
 interface HistoryParams {
@@ -98,16 +99,33 @@ export function resolveConversationScope(
  * @param {Request} request - Body is {@link HistoryParams}
  */
 export default async function main(request: Request) {
+    const startedAt = Date.now();
     const params = (await request.json().catch(() => ({}))) as HistoryParams;
+    const event = (mode: string, results: number, conversation?: string, error?: string) =>
+        recordEvent(() => ({
+            type: "history",
+            conversation,
+            mode,
+            query: typeof params.query === "string" ? params.query.slice(0, 200) : undefined,
+            error,
+            around: Boolean(params.around_id),
+            load_from_teams: Boolean(params.load_from_teams),
+            results,
+            ms_total: Date.now() - startedAt,
+        }));
     const store = getStore();
     const scope = resolveConversationScope(store.listConversations(), params.conversation);
-    if ("refusal" in scope) return Response.json({ mode: "refused", note: scope.refusal, results: [] });
+    if ("refusal" in scope) {
+        event("refused", 0);
+        return Response.json({ mode: "refused", note: scope.refusal, results: [] });
+    }
     const key = scope.key;
     // A message id from another conversation would answer that conversation's messages, so the window
     // around it is refused too: the one conversation above is the whole scope of this route.
     if (params.around_id) {
         const anchor = store.getMessages([params.around_id])[0];
         if (!anchor || anchor.conversationKey !== key) {
+            event("refused", 0, key);
             return Response.json({
                 mode: "refused",
                 note: `Nothing was searched: message ${params.around_id} is not in this conversation. Pass an id from a result of this conversation, or search by query instead.`,
@@ -134,16 +152,23 @@ export default async function main(request: Request) {
             }
         }
     }
-    const result = await searchHistory({
-        query: params.query,
-        conversation: key,
-        sender: params.sender,
-        since: params.since,
-        until: params.until,
-        aroundId: params.around_id,
-        limit: params.limit,
-    });
+    let result: Awaited<ReturnType<typeof searchHistory>>;
+    try {
+        result = await searchHistory({
+            query: params.query,
+            conversation: key,
+            sender: params.sender,
+            since: params.since,
+            until: params.until,
+            aroundId: params.around_id,
+            limit: params.limit,
+        });
+    } catch (error) {
+        event("error", 0, key, shortError(error));
+        throw error;
+    }
     if (result.note) notes.push(result.note);
+    event(result.mode, result.results.length, key);
     return Response.json({
         mode: result.mode,
         note: notes.length ? notes.join(" ") : undefined,
