@@ -7,7 +7,7 @@ verify = "With tempauth unused, a file sent to the bot in a 1:1 chat reaches the
 hitl = true
 risk = "high"
 references = ["issue — https://github.com/hoangvantuan/enconvo-teams-bot/issues/12", "docs — https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/bots-filesv4"]
-notes = ["Microsoft docs (updated 2026-11-20): code change now; File.ReadSelected.User only from 2027-01-15, since Teams refuses the manifest before then; downloads without a token get HTTP 401 from 2027-03-01.", "Decision 2026-12-04: issue #12 dated the hard deadline 2027-01-15; the docs make it 2027-03-01, with the manifest step on or after 2027-01-15.", "High risk: beyond the criteria, test a real 1:1 file download with the token on the live tenant before 2027-03-01."]
+notes = ["Microsoft docs (updated 2026-11-20): code change now; File.ReadSelected.User only from 2027-01-15, since Teams refuses the manifest before then; downloads without a token get HTTP 401 from 2027-03-01.", "Decision 2026-12-04: issue #12 dated the hard deadline 2027-01-15; the docs make it 2027-03-01, with the manifest step on or after 2027-01-15.", "Decision 2026-12-04: anh Tuấn adds the certificate to the Entra app himself; the build prepares the key pair and step-by-step instructions. Priority stays P1: code done before 2027-01-15.", "High risk: beyond the criteria, test a real 1:1 file download with the token on the live tenant before 2027-03-01."]
 refine = true
 
 [[entry]]
