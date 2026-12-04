@@ -1,0 +1,72 @@
+# Builds the plugin on every push to main (direct commit or merged PR).
+# A new version in package.json gets a GitHub release v<version> with teams_bot-<version>.zip;
+# a push that keeps the version only uploads the zip as a workflow artifact.
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22 # node:sqlite in the tests needs 22.13 or later
+          cache: npm
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+      - name: Build into an isolated HOME
+        # enconvo plugin build installs into $HOME/.config/enconvo/extension/teams_bot
+        run: |
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$HOME"
+          npm run build
+          npm run validate
+
+      - name: Pack
+        id: pack
+        run: |
+          version=$(node -p "require('./package.json').version")
+          zip_name="teams_bot-$version.zip"
+          (cd "$RUNNER_TEMP/home/.config/enconvo/extension" && zip -qr "$GITHUB_WORKSPACE/$zip_name" teams_bot)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "zip=$zip_name" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pack.outputs.zip }}
+          path: ${{ steps.pack.outputs.zip }}
+
+      - name: Release new version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.pack.outputs.version }}
+          ZIP: ${{ steps.pack.outputs.zip }}
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists: built only, nothing released. Bump version in package.json to release."
+            exit 0
+          fi
+          # Release notes: this version's section of CHANGELOG.md
+          awk -v v="$VERSION" '
+            /^## / { if (found) exit; if (index($0, "## " v " ") == 1 || $0 == "## " v) { found = 1; next } }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "Enconvo Teams Bot $VERSION" > notes.md
+          gh release create "$tag" "$ZIP" --target "$GITHUB_SHA" --title "Enconvo Teams Bot $VERSION" --notes-file notes.md

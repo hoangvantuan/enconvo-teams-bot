@@ -1,6 +1,6 @@
 {
-  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.17/MicrosoftTeams.schema.json",
-  "manifestVersion": "1.17",
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.31/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.31",
   "version": "1.0.0",
   "id": "{{APP_ID}}",
   "developer": {
@@ -16,11 +16,12 @@
   },
   "icons": { "color": "color.png", "outline": "outline.png" },
   "accentColor": "#4F46E5",
+  "supportsChannelFeatures": "tier1",
   "bots": [
     {
       "botId": "{{APP_ID}}",
       "scopes": ["personal", "groupChat", "team"],
-      "supportsFiles": false,
+      "supportsFiles": true,
       "isNotificationOnly": false,
       "commandLists": [
         {

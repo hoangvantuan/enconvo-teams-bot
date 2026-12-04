@@ -6,12 +6,12 @@ import {
     composePrompt,
     conversationKey,
     conversationKind,
+    graphMessageToActivity,
     mentionsBot,
     parseCommand,
     pickAgent,
     splitMessage,
     threadRootId,
-    trimBuffer,
 } from "../src/lib/teams.js";
 
 const bot = { id: "28:app-id", name: "Kim" };
@@ -83,19 +83,13 @@ test("pickAgent matches number, key, short name and title", () => {
     assert.equal(pickAgent(options, "nobody"), undefined);
 });
 
-test("trimBuffer keeps the newest messages within both limits", () => {
-    const messages = Array.from({ length: 10 }, (_, i) => ({ from: "A", text: `m${i}`, at: "" }));
-    assert.deepEqual(trimBuffer(messages, 3, 10_000).map((m) => m.text), ["m7", "m8", "m9"]);
-    assert.deepEqual(trimBuffer(messages, 10, 16).map((m) => m.text), ["m8", "m9"]);
-});
-
 test("composePrompt names senders outside 1:1 chats and puts context first", () => {
     assert.equal(composePrompt("personal", "An", "xin chào", []), "xin chào");
     assert.equal(composePrompt("groupChat", "An", "xin chào", []), "An: xin chào");
-    const prompt = composePrompt("channel", "An", "tóm tắt", [{ from: "Bình", text: "số liệu Q3", at: "" }]);
+    const prompt = composePrompt("channel", "An", "tóm tắt", [{ from: "Bình", text: "số liệu Q3", files: ["q3.xlsx"] }]);
     assert.equal(
         prompt,
-        "[Earlier messages in this conversation, not addressed to you]\nBình: số liệu Q3\n\n[Message to you]\nAn: tóm tắt",
+        "[Earlier messages in this conversation, not addressed to you]\nBình: số liệu Q3 [files: q3.xlsx]\n\n[Message to you]\nAn: tóm tắt",
     );
 });
 
@@ -103,4 +97,48 @@ test("splitMessage cuts long replies at line breaks", () => {
     const text = `${"a".repeat(60)}\n${"b".repeat(60)}`;
     assert.deepEqual(splitMessage(text, 100), ["a".repeat(60), "b".repeat(60)]);
     assert.deepEqual(splitMessage("short", 100), ["short"]);
+});
+
+test("graphMessageToActivity reads a Graph chat message like a Teams activity", () => {
+    const bot = { appId: "app-1", name: "Conan Bot" };
+    const chat = { id: "19:abc@thread.v2", tenantId: "t" };
+    const activity = graphMessageToActivity(
+        {
+            id: "1796323901179",
+            messageType: "message",
+            createdDateTime: "2026-12-03T18:51:41.179Z",
+            from: { user: { id: "u-1", displayName: "Tuấn" } },
+            body: { contentType: "html", content: '<p><at id="0">Conan Bot</at>&nbsp;hỏi <at id="1">Lan</at> nhé</p>' },
+            mentions: [
+                { mentionText: "Conan Bot", mentioned: { application: { id: "app-1", displayName: "Conan Bot" } } },
+                { mentionText: "Lan", mentioned: { user: { id: "u-2", displayName: "Lan" } } },
+            ],
+            attachments: [
+                { contentType: "reference", contentUrl: "https://sp/x.docx", name: "x.docx" },
+                { contentType: "messageReference", contentUrl: null },
+            ],
+        },
+        chat,
+        bot,
+    )!;
+    assert.equal(cleanText(activity), "hỏi @Lan nhé");
+    assert.equal(mentionsBot(activity), true);
+    assert.equal(conversationKind(activity), "groupChat");
+    assert.equal(conversationKey(activity), chat.id);
+    assert.equal(activity.from?.name, "Tuấn");
+    assert.deepEqual(activity.attachments?.map((a) => a.name), ["x.docx"]);
+
+    const plain = graphMessageToActivity(
+        { id: "2", createdDateTime: "2026-12-03T18:00:00Z", from: { user: { id: "u" } }, body: { contentType: "text", content: "a <b> c" } },
+        chat,
+        bot,
+    )!;
+    assert.equal(cleanText(plain), "a <b> c");
+
+    const skipped = [
+        { id: "3", messageType: "systemEventMessage", createdDateTime: "2026-12-03T18:00:00Z" },
+        { id: "4", createdDateTime: "2026-12-03T18:00:00Z", deletedDateTime: "2026-12-03T18:01:00Z" },
+        { id: "5", createdDateTime: "2026-12-03T18:00:00Z", from: { application: { id: "app-1" } } },
+    ];
+    for (const message of skipped) assert.equal(graphMessageToActivity(message, chat, bot), undefined);
 });

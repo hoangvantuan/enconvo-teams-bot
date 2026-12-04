@@ -1,5 +1,5 @@
 /** Sends activities back to Teams through the Bot Connector REST API. */
-import { splitMessage } from "./teams.js";
+import { type GraphChatMessage, splitMessage } from "./teams.js";
 
 const BOT_FRAMEWORK_SCOPE = "https://api.botframework.com/.default";
 
@@ -9,14 +9,19 @@ export interface Credentials {
     tenantId: string;
 }
 
-let cachedToken: { key: string; token: string; expiresAt: number } | undefined;
+const GRAPH_SCOPE = "https://graph.microsoft.com/.default";
+const TOKENS_KEY = "__enconvo_teams_bot_tokens__";
 
-export async function getBotToken(credentials: Credentials): Promise<string> {
-    const key = `${credentials.tenantId}|${credentials.appId}`;
-    if (cachedToken && cachedToken.key === key && cachedToken.expiresAt > Date.now() + 60_000) {
-        return cachedToken.token;
-    }
-    const tenant = credentials.tenantId || "botframework.com";
+function tokenCache(): Map<string, { token: string; expiresAt: number }> {
+    const global = globalThis as Record<string, unknown>;
+    global[TOKENS_KEY] ??= new Map();
+    return global[TOKENS_KEY] as Map<string, { token: string; expiresAt: number }>;
+}
+
+async function getToken(credentials: Credentials, scope: string, tenant: string): Promise<string> {
+    const key = `${tenant}|${credentials.appId}|${scope}`;
+    const cached = tokenCache().get(key);
+    if (cached && cached.expiresAt > Date.now() + 60_000) return cached.token;
     const response = await fetch(`https://login.microsoftonline.com/${encodeURIComponent(tenant)}/oauth2/v2.0/token`, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -24,7 +29,7 @@ export async function getBotToken(credentials: Credentials): Promise<string> {
             grant_type: "client_credentials",
             client_id: credentials.appId,
             client_secret: credentials.appPassword,
-            scope: BOT_FRAMEWORK_SCOPE,
+            scope,
         }),
     });
     const body = (await response.json().catch(() => ({}))) as {
@@ -37,8 +42,80 @@ export async function getBotToken(credentials: Credentials): Promise<string> {
         const reason = body.error_description?.split("\r\n")[0] || body.error || `HTTP ${response.status}`;
         throw new Error(`Microsoft sign-in for the bot failed: ${reason}`);
     }
-    cachedToken = { key, token: body.access_token, expiresAt: Date.now() + (body.expires_in ?? 3600) * 1000 };
+    tokenCache().set(key, { token: body.access_token, expiresAt: Date.now() + (body.expires_in ?? 3600) * 1000 });
     return body.access_token;
+}
+
+export function getBotToken(credentials: Credentials): Promise<string> {
+    return getToken(credentials, BOT_FRAMEWORK_SCOPE, credentials.tenantId || "botframework.com");
+}
+
+/**
+ * Whether the bot may read every message in a group chat or a team's channels, i.e. whether the
+ * RSC permission was granted there. Tries to read one message through Microsoft Graph with the bot's
+ * own app token: Graph allows it only when the grant exists.
+ */
+export async function checkMessageAccess(
+    credentials: Credentials,
+    target: { kind: "groupChat"; chatId: string } | { kind: "channel"; teamGroupId: string; channelId: string },
+): Promise<{ granted: boolean | undefined; detail: string }> {
+    if (!credentials.tenantId) return { granted: undefined, detail: "cần Tenant ID trong Settings để kiểm tra" };
+    const url =
+        target.kind === "groupChat"
+            ? `https://graph.microsoft.com/v1.0/chats/${encodeURIComponent(target.chatId)}/messages?$top=1`
+            : `https://graph.microsoft.com/v1.0/teams/${encodeURIComponent(target.teamGroupId)}/channels/${encodeURIComponent(target.channelId)}/messages?$top=1`;
+    try {
+        const token = await getToken(credentials, GRAPH_SCOPE, credentials.tenantId);
+        const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+        if (response.ok) return { granted: true, detail: "Graph cho bot đọc tin ở đây" };
+        const body = (await response.json().catch(() => ({}))) as { error?: { code?: string; message?: string } };
+        const reason = [body.error?.code, body.error?.message?.split(".")[0]].filter(Boolean).join(": ") || `HTTP ${response.status}`;
+        if (response.status === 403) return { granted: false, detail: reason };
+        return { granted: undefined, detail: reason };
+    } catch (error) {
+        return { granted: undefined, detail: error instanceof Error ? error.message : String(error) };
+    }
+}
+
+/**
+ * Reads a group chat's messages through Microsoft Graph, newest first, 50 a page, with the bot's own
+ * app token (allowed where the RSC permission ChatMessage.Read.Chat was granted).
+ * - `before`: only messages sent before this time.
+ * - `stopAt`: stop at the first message sent before this time (Graph cannot filter "after").
+ * - `limit`: most messages to read. `more` tells whether older messages were left unread.
+ */
+export async function readChatMessages(
+    credentials: Credentials,
+    chatId: string,
+    options: { limit: number; before?: string; stopAt?: string },
+): Promise<{ messages: GraphChatMessage[]; more: boolean }> {
+    if (!credentials.tenantId) throw new Error("reading messages from Teams needs the Tenant ID in Settings");
+    // Written out as Graph documents it ($ kept, spaces as %20).
+    let query = "$top=50&$orderby=createdDateTime%20desc";
+    if (options.before) query += `&$filter=createdDateTime%20lt%20${new Date(options.before).toISOString()}`;
+    let url: string | undefined = `https://graph.microsoft.com/v1.0/chats/${encodeURIComponent(chatId)}/messages?${query}`;
+    const stopAt = options.stopAt ? Date.parse(options.stopAt) : undefined;
+    const messages: GraphChatMessage[] = [];
+    const token = await getToken(credentials, GRAPH_SCOPE, credentials.tenantId);
+    while (url) {
+        const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+        const body = (await response.json().catch(() => ({}))) as {
+            value?: GraphChatMessage[];
+            "@odata.nextLink"?: string;
+            error?: { code?: string; message?: string };
+        };
+        if (!response.ok) {
+            const reason = [body.error?.code, body.error?.message?.split(".")[0]].filter(Boolean).join(": ");
+            throw new Error(`Graph refused to list the chat's messages: ${reason || `HTTP ${response.status}`}`);
+        }
+        for (const message of body.value ?? []) {
+            if (stopAt !== undefined && Date.parse(message.createdDateTime) < stopAt) return { messages, more: false };
+            if (messages.length >= options.limit) return { messages, more: true };
+            messages.push(message);
+        }
+        url = body["@odata.nextLink"];
+    }
+    return { messages, more: false };
 }
 
 export interface ConversationRef {
@@ -47,7 +124,7 @@ export interface ConversationRef {
     replyToId?: string;
 }
 
-async function post(credentials: Credentials, ref: ConversationRef, activity: Record<string, unknown>): Promise<void> {
+async function post(credentials: Credentials, ref: ConversationRef, activity: Record<string, unknown>): Promise<string | undefined> {
     const base = ref.serviceUrl.replace(/\/$/, "");
     const conversation = encodeURIComponent(ref.conversationId);
     const url = ref.replyToId
@@ -65,14 +142,70 @@ async function post(credentials: Credentials, ref: ConversationRef, activity: Re
         const text = (await response.text().catch(() => "")).slice(0, 300);
         throw new Error(`Teams rejected the ${activity.type} activity: HTTP ${response.status} ${text}`);
     }
+    const body = (await response.json().catch(() => ({}))) as { id?: string };
+    return body.id;
 }
 
-export async function sendText(credentials: Credentials, ref: ConversationRef, text: string): Promise<void> {
+/** Posts the text (split when long) and answers the ids Teams gave the posted messages. */
+export async function sendText(credentials: Credentials, ref: ConversationRef, text: string): Promise<string[]> {
+    const ids: string[] = [];
     for (const part of splitMessage(text)) {
-        await post(credentials, ref, { type: "message", text: part, textFormat: "markdown" });
+        const id = await post(credentials, ref, { type: "message", text: part, textFormat: "markdown" });
+        if (id) ids.push(id);
     }
+    return ids;
 }
 
 export async function sendTyping(credentials: Credentials, ref: ConversationRef): Promise<void> {
     await post(credentials, { ...ref, replyToId: undefined }, { type: "typing" });
+}
+
+async function get<T>(credentials: Credentials, serviceUrl: string, route: string): Promise<T> {
+    const response = await fetch(`${serviceUrl.replace(/\/$/, "")}${route}`, {
+        headers: { Authorization: `Bearer ${await getBotToken(credentials)}` },
+    });
+    if (!response.ok) throw new Error(`Teams answered HTTP ${response.status} for ${route}`);
+    return (await response.json()) as T;
+}
+
+/** The team's name and the names of its channels (the General channel has none and shares the team id). */
+export async function getTeamChannels(
+    credentials: Credentials,
+    serviceUrl: string,
+    teamId: string,
+): Promise<{ teamName?: string; aadGroupId?: string; channels: Map<string, string> }> {
+    const team = encodeURIComponent(teamId);
+    const details = await get<{ name?: string; aadGroupId?: string }>(credentials, serviceUrl, `/v3/teams/${team}`).catch(
+        () => ({}) as { name?: string; aadGroupId?: string },
+    );
+    const list = await get<{ conversations?: Array<{ id: string; name?: string }> }>(
+        credentials,
+        serviceUrl,
+        `/v3/teams/${team}/conversations`,
+    ).catch(() => ({ conversations: [] }));
+    const channels = new Map((list.conversations ?? []).map((c) => [c.id, c.name || "General"]));
+    return { teamName: details.name, aadGroupId: details.aadGroupId, channels };
+}
+
+/** Hosts whose attachment URLs need the bot's own token. */
+function needsBotToken(url: string): boolean {
+    try {
+        const host = new URL(url).hostname;
+        return host.endsWith(".botframework.com") || host.endsWith("trafficmanager.net");
+    } catch {
+        return false;
+    }
+}
+
+/** Downloads one attachment, refusing anything over `maxBytes`. */
+export async function downloadAttachment(credentials: Credentials, url: string, maxBytes: number): Promise<Buffer> {
+    const headers: Record<string, string> = {};
+    if (needsBotToken(url)) headers.Authorization = `Bearer ${await getBotToken(credentials)}`;
+    const response = await fetch(url, { headers });
+    if (!response.ok) throw new Error(`download answered HTTP ${response.status}`);
+    const length = Number(response.headers.get("content-length") ?? 0);
+    if (length > maxBytes) throw new Error(`file is ${Math.round(length / 1_048_576)} MB, over the limit`);
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer.length > maxBytes) throw new Error("file is over the size limit");
+    return buffer;
 }

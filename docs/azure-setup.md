@@ -41,19 +41,43 @@ Sau khi điền **Public URL** trong Settings của plugin, lệnh **Start Teams
 
 ## 5. Cài bot vào Teams
 
-1. Tạo gói ứng dụng Teams từ thư mục repo:
+Gói ứng dụng Teams là một file zip gồm `manifest.json` và 2 icon. Gói **không chứa bí mật**: chỉ có App ID (mã công khai), tên bot, tên người phát triển và danh sách quyền. App Secret chỉ nằm trong Settings của plugin. Mỗi Azure Bot cần gói riêng, vì gói gắn với App ID; repo chỉ chứa mẫu (`teams-app/`) và lệnh tạo gói, không chứa gói của ai.
+
+1. Tạo gói từ thư mục repo:
 
    ```sh
+   npm install
    npm run teams-app -- --app-id <App ID> --name "Kim" --developer "Tên công ty"
    ```
 
-   Lệnh tạo ra file `teams-app-Kim.zip`. Mặc định, gói này xin quyền **RSC** (quyền đọc mọi tin trong nhóm hoặc channel mà bot được thêm vào). Nhờ quyền này, bot dùng được các tin không @mention làm ngữ cảnh ([conversations.md](conversations.md)). Không muốn xin quyền này thì thêm `--no-rsc`.
-2. Trong Teams, vào **Apps → Manage your apps → Upload an app → Upload a custom app**, rồi chọn file zip vừa tạo.
-   - Không thấy nút này nghĩa là công ty chặn custom app. Nhờ quản trị viên tải gói lên trong **Teams Admin Center → Teams apps → Manage apps → Upload new app**, hoặc mở quyền cho bạn.
-   - Quyền RSC còn phụ thuộc cài đặt đồng ý (consent) của tổ chức. Quản trị viên có thể phải cho phép.
-3. Mở bot và nhắn thử. Muốn dùng trong group chat hoặc channel, thêm bot vào group chat hoặc team đó.
+   | Tham số | Ý nghĩa |
+   |---|---|
+   | `--app-id` | App ID của Azure Bot (bắt buộc). Cũng là mã của ứng dụng Teams |
+   | `--name` | Tên bot hiện trong Teams |
+   | `--developer` | Tên người hoặc công ty phát triển |
+   | `--app-version` | Phiên bản gói. Mặc định là phiên bản plugin. Teams chỉ nhận cập nhật khi số này **lớn hơn** bản đang cài |
+   | `--no-rsc` | Không xin quyền RSC (xem dưới) |
 
-Khi muốn cập nhật gói ứng dụng (đổi tên, thêm quyền), tăng `version` trong `teams-app/manifest.json`, tạo lại gói, rồi tải lên lại.
+   Lệnh tạo ra file `teams-app-Kim.zip`.
+
+   Mặc định, gói xin hai quyền **RSC** (quyền đọc mọi tin ở nơi có bot, chỉ ở đó, không phải toàn công ty). Nhờ RSC, bot lưu và dùng được cả tin không @mention ([conversations.md](conversations.md)):
+
+   | Quyền | Cho phép đọc mọi tin trong |
+   |---|---|
+   | `ChannelMessage.Read.Group` | Channel của team có bot |
+   | `ChatMessage.Read.Chat` | Group chat có bot |
+
+   Thiếu quyền nào thì nơi đó bot chỉ nhận tin @mention nó.
+2. Tải gói lên Teams:
+   - **Lần đầu:** **Apps → Manage your apps → Upload an app → Upload a custom app**, chọn file zip.
+   - **Cập nhật** (cùng App ID, ví dụ thêm quyền): **Apps → Manage your apps**, tìm bot, chọn **Update** và tải gói mới. Nhớ đặt `--app-version` cao hơn bản đang cài.
+   - Không thấy nút tải lên nghĩa là công ty chặn custom app. Nhờ quản trị viên tải gói lên ở **Teams Admin Center → Teams apps → Manage apps → Upload new app**. Cách này còn giúp cả công ty thấy bot trong mục **Built for your org**, không ai phải tự tải file.
+3. Thêm bot vào nơi cần dùng: mở bot để chat 1-1, hoặc thêm vào group chat hoặc team. Lúc thêm, Teams hỏi cấp quyền đọc tin (RSC): chọn đồng ý.
+   - **Đã thêm bot từ trước khi gói có quyền RSC** (hoặc trước khi gói có thêm quyền mới): nơi đó chưa cấp quyền. Gỡ bot khỏi group chat hoặc team rồi thêm lại.
+   - Quyền RSC còn phụ thuộc cài đặt của tổ chức; group chat và team là hai cài đặt riêng. Nếu channel đọc được mọi tin mà group chat không (hoặc ngược lại) dù gói có đủ quyền, nhờ quản trị viên bật cài đặt đồng ý RSC cho loại đó.
+4. Kiểm tra: trong group chat hoặc channel, gõ `@Bot /status`. Dòng **Đọc mọi tin: có** nghĩa là quyền RSC đã được cấp ở đó. Dòng **không** kèm lý do nghĩa là chưa: làm lại bước 3, hoặc nhờ quản trị viên. Dòng này cần **Tenant ID** trong Settings.
+
+**Đang dùng gói từ Hermes Agent:** gói của Hermes có thể chỉ có `ChannelMessage.Read.Group`. Tạo gói mới bằng lệnh trên với cùng App ID và tải lên dạng **Update** như bước 2, rồi làm theo bước 3.
 
 ## 6. Lấy mã người dùng cho Allowed users
 

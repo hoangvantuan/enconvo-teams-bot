@@ -15,10 +15,20 @@ export interface Entity {
     text?: string;
 }
 
+export interface Attachment {
+    contentType?: string;
+    contentUrl?: string;
+    name?: string;
+    content?: { downloadUrl?: string; fileType?: string; uniqueId?: string } | unknown;
+}
+
 export interface Activity {
     type?: string;
     id?: string;
+    timestamp?: string;
+    replyToId?: string;
     text?: string;
+    attachments?: Attachment[];
     textFormat?: string;
     serviceUrl?: string;
     channelId?: string;
@@ -28,8 +38,9 @@ export interface Activity {
     entities?: Entity[];
     channelData?: {
         tenant?: { id?: string };
-        team?: { id?: string; name?: string };
+        team?: { id?: string; name?: string; aadGroupId?: string };
         channel?: { id?: string; name?: string };
+        eventType?: string;
     };
 }
 
@@ -119,6 +130,69 @@ export function cleanText(activity: Activity): string {
         .trim();
 }
 
+interface GraphIdentity {
+    id?: string;
+    displayName?: string | null;
+}
+
+/** A group chat message as Microsoft Graph returns it (only the fields the bot reads). */
+export interface GraphChatMessage {
+    id: string;
+    messageType?: string;
+    createdDateTime: string;
+    deletedDateTime?: string | null;
+    from?: { user?: GraphIdentity | null; application?: GraphIdentity | null } | null;
+    body?: { contentType?: string; content?: string | null };
+    mentions?: Array<{ mentionText?: string; mentioned?: { user?: GraphIdentity | null; application?: GraphIdentity | null } | null }>;
+    attachments?: Array<{ contentType?: string | null; contentUrl?: string | null; name?: string | null }>;
+}
+
+/**
+ * Turns a group chat message read through Graph into the activity shape Teams sends, so it is
+ * cleaned and archived the same way. Answers undefined for what is not archived this way:
+ * system events, deleted messages, and the bot's own posts (archived when it sent them).
+ */
+export function graphMessageToActivity(
+    message: GraphChatMessage,
+    chat: { id: string; tenantId?: string },
+    bot: { appId: string; name?: string },
+): Activity | undefined {
+    if (message.messageType && message.messageType !== "message") return undefined;
+    if (message.deletedDateTime) return undefined;
+    const app = message.from?.application;
+    if (app?.id === bot.appId) return undefined;
+    const user = message.from?.user;
+
+    let text = message.body?.content ?? "";
+    if (message.body?.contentType !== "html") text = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    // Graph writes <at id="0">Name</at>; Teams activities write <at>Name</at>.
+    text = text.replace(/<at\b[^>]*>/gi, "<at>");
+    const entities: Entity[] = (message.mentions ?? []).map((mention) => {
+        const who = mention.mentioned?.application ?? mention.mentioned?.user;
+        return {
+            type: "mention",
+            text: `<at>${mention.mentionText ?? ""}</at>`,
+            mentioned: { id: who?.id, name: who?.displayName ?? mention.mentionText },
+        };
+    });
+    return {
+        type: "message",
+        id: message.id,
+        timestamp: message.createdDateTime,
+        text,
+        textFormat: "xml",
+        from: user
+            ? { id: user.id, aadObjectId: user.id, name: user.displayName ?? undefined }
+            : { id: app?.id, name: app?.displayName ?? undefined },
+        recipient: { id: bot.appId, name: bot.name },
+        conversation: { id: chat.id, conversationType: "groupChat", tenantId: chat.tenantId },
+        entities,
+        attachments: (message.attachments ?? [])
+            .filter((a) => a.contentUrl)
+            .map((a) => ({ contentType: a.contentType ?? undefined, contentUrl: a.contentUrl ?? undefined, name: a.name ?? undefined })),
+    };
+}
+
 export type BotCommand =
     | { name: "help" }
     | { name: "new" }
@@ -158,23 +232,12 @@ export function pickAgent(options: AgentOption[], arg: string): AgentOption | un
     );
 }
 
-export interface BufferedMessage {
+/** An earlier message given to the agent as context. */
+export interface ContextMessage {
     from: string;
     text: string;
-    at: string;
-}
-
-/** Keeps the newest messages within both limits. */
-export function trimBuffer(messages: BufferedMessage[], maxMessages: number, maxChars: number): BufferedMessage[] {
-    const kept: BufferedMessage[] = [];
-    let chars = 0;
-    for (let i = messages.length - 1; i >= 0 && kept.length < maxMessages; i--) {
-        const size = messages[i].from.length + messages[i].text.length + 4;
-        if (chars + size > maxChars) break;
-        chars += size;
-        kept.unshift(messages[i]);
-    }
-    return kept;
+    /** Names of files on the message. */
+    files?: string[];
 }
 
 /**
@@ -186,13 +249,16 @@ export function composePrompt(
     kind: ConversationKind,
     senderName: string,
     text: string,
-    context: BufferedMessage[],
+    context: ContextMessage[],
 ): string {
     if (kind === "personal" && !context.length) return text;
     const lines: string[] = [];
     if (context.length) {
         lines.push("[Earlier messages in this conversation, not addressed to you]");
-        for (const message of context) lines.push(`${message.from}: ${message.text}`);
+        for (const message of context) {
+            const files = message.files?.length ? ` [files: ${message.files.join(", ")}]` : "";
+            lines.push(`${message.from}: ${message.text}${files}`);
+        }
         lines.push("", "[Message to you]");
     }
     lines.push(kind === "personal" ? text : `${senderName}: ${text}`);
@@ -202,7 +268,11 @@ export function composePrompt(
 /** Standing instructions for a new agent chat, by where the conversation happens. */
 export function conversationInstructions(activity: Activity, senderName: string): string {
     const kind = conversationKind(activity);
-    const markdown = "Your reply is posted to Teams as Markdown; keep it readable in a chat window.";
+    const markdown =
+        "Your reply is posted to Teams as Markdown; keep it readable in a chat window. " +
+        "Every message of the Teams chats this bot is in is archived: to look up older messages, or other " +
+        "chats, call the Local API route `teams_bot/history` (see the teams_bot skill) with " +
+        `conversation "${conversationKey(activity)}" for this one, and cite the message links it gives.`;
     if (kind === "personal") {
         return `You are chatting one to one with ${senderName} in Microsoft Teams. ${markdown}`;
     }

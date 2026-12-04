@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Builds the Teams app package (manifest.json + icons in one .zip) to upload in Teams.
-// Usage: node scripts/make-teams-app.mjs --app-id <App ID> [--name "Kim"] [--developer "My Company"] [--no-rsc]
+// Usage: node scripts/make-teams-app.mjs --app-id <App ID> [--name "Kim"] [--developer "My Company"] [--app-version 1.2.0] [--no-rsc]
+// Teams updates an installed app only when the new package has a higher version: pass --app-version
+// above the installed one (default: this plugin's version).
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -22,10 +24,12 @@ if (!appId || !/^[0-9a-f-]{36}$/i.test(appId)) {
 }
 const name = value("--name", "Enconvo Bot");
 const developer = value("--developer", "Enconvo Teams Bot");
+const appVersion = value("--app-version", JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version);
 
 let text = fs.readFileSync(path.join(root, "teams-app", "manifest.json"), "utf8");
 text = text.replaceAll("{{APP_ID}}", appId).replaceAll("{{BOT_NAME}}", name).replaceAll("{{DEVELOPER_NAME}}", developer);
 const manifest = JSON.parse(text);
+manifest.version = appVersion;
 if (flag("--no-rsc")) {
     delete manifest.authorization;
     delete manifest.webApplicationInfo;
@@ -38,4 +42,4 @@ const out = path.join(root, `teams-app-${name.replace(/[^\w-]+/g, "_")}.zip`);
 fs.rmSync(out, { force: true });
 execFileSync("zip", ["-j", "-q", out, "manifest.json", "color.png", "outline.png"], { cwd: work });
 fs.rmSync(work, { recursive: true, force: true });
-console.log(`Wrote ${out}${flag("--no-rsc") ? " (without RSC permissions)" : ""}`);
+console.log(`Wrote ${out} (app version ${appVersion})${flag("--no-rsc") ? " without RSC permissions" : ""}`);

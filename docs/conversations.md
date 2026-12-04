@@ -1,6 +1,6 @@
 # Ngữ cảnh hội thoại
 
-Mỗi cuộc trò chuyện Teams được gắn với **một chat của agent trong Enconvo**. Mọi tin trong cuộc trò chuyện đó đi tiếp vào cùng chat, nên agent nhớ được những gì đã nói trước. Liên kết giữa cuộc trò chuyện và chat được lưu ở `~/.config/enconvo/teams_bot/conversations.json`.
+Mỗi cuộc trò chuyện Teams được gắn với **một chat của agent trong Enconvo**. Mọi tin trong cuộc trò chuyện đó đi tiếp vào cùng chat, nên agent nhớ được những gì đã nói trước. Liên kết giữa cuộc trò chuyện và chat được lưu trong kho tin `~/.config/enconvo/teams_bot/teams.db` (xem [Kho tin và tìm kiếm](#kho-tin-và-tìm-kiếm)).
 
 ## Theo từng nơi chat
 
@@ -21,19 +21,51 @@ Một số chi tiết:
 
 Nếu không có quyền RSC, Teams **chỉ gửi cho bot những tin @mention bot**, nên bot không biết mọi người đã nói gì trước đó.
 
-Khi gói ứng dụng Teams có quyền RSC (`ChannelMessage.Read.Group`, `ChatMessage.Read.Chat`; gói mặc định của `npm run teams-app` có sẵn), Teams gửi cho bot mọi tin trong nhóm hoặc channel mà bot được thêm vào. Lúc đó:
+Gói ứng dụng Teams mặc định của `npm run teams-app` có hai quyền RSC: `ChannelMessage.Read.Group` cho channel và `ChatMessage.Read.Chat` cho group chat. Hai nơi này nhận tin khác nhau:
 
-1. Tin **không** @mention bot không được trả lời. Bot giữ lại tối đa **Context messages** tin (mặc định 20, tổng tối đa khoảng 8.000 ký tự).
-2. Khi có người @mention bot, các tin đã giữ được gửi kèm trước câu hỏi, với ghi chú "Earlier messages in this conversation, not addressed to you". Sau đó bộ nhớ tạm được xóa.
-3. Muốn bot trả lời mọi tin mà không cần @mention, tắt **Require @mention in groups and channels**. Chỉ nên tắt trong nhóm nhỏ: mỗi tin đều tốn một lượt gọi agent.
+- **Channel:** Teams gửi cho bot mọi tin trong channel mà bot được thêm vào.
+- **Group chat:** Teams vẫn chỉ gửi tin @mention bot, dù quyền đã được cấp (đã thử ngày 2026-12-04; hermes-teams cũng vậy). Vì thế, mỗi khi được @mention, bot tự đọc các tin nó bỏ lỡ qua Microsoft Graph, trước khi lưu tin @mention:
+  - Bot đọc từ tin mới nhất trở về trước, dừng ở tin gần nhất của một người đã có trong kho. Tin nào đã có trong kho (so theo mã tin) thì bỏ qua.
+  - Chat bot chưa từng thấy: bot đọc các tin gần nhất.
+  - Mỗi lần đọc tối đa **Messages to fetch from Teams** tin (mặc định 50; 0 = tắt). Cần **Tenant ID** trong Settings và quyền RSC trong nhóm đó (`/status` có dòng **Đọc mọi tin: có**).
+  - Nếu Graph lỗi, bot ghi WARN vào log và vẫn trả lời như bình thường.
 
-Tin không @mention của người **không** có trong Allowed users vẫn được giữ làm ngữ cảnh, vì đó là nội dung thật của cuộc trò chuyện. Nhưng người đó không ra lệnh được cho bot: bot không trả lời khi họ @mention.
+Sau đó:
+
+1. Mọi tin đều được lưu vào kho tin. Tin **không** @mention bot không được trả lời.
+2. Khi có người @mention bot, agent nhận kèm các tin **nó chưa thấy** trong cuộc trò chuyện đó: các tin từ lần trả lời trước tới giờ, tối đa khoảng 8.000 ký tự (giữ các tin mới nhất), với ghi chú "Earlier messages in this conversation, not addressed to you". Tin cũ hơn thì agent tự tìm trong kho.
+3. Chỉ @mention bot mà không viết gì: agent làm theo các tin trước đó, hoặc chào lại nếu không có gì để làm.
+4. Muốn bot trả lời mọi tin mà không cần @mention, tắt **Require @mention in groups and channels**. Chỉ nên tắt trong nhóm nhỏ: mỗi tin đều tốn một lượt gọi agent.
+
+Tin của người **không** có trong Allowed users vẫn được lưu và dùng làm ngữ cảnh, vì đó là nội dung thật của cuộc trò chuyện. Nhưng người đó không ra lệnh được cho bot: bot không trả lời khi họ @mention.
+
+Nếu bot được thêm vào nhóm **trước khi** gói ứng dụng có quyền RSC, nhóm đó chưa cấp quyền: gỡ bot khỏi nhóm rồi thêm lại.
+
+Agent cũng có thể tải tin **cũ hơn** tin cũ nhất trong kho của một group chat: route `teams_bot/history` với `load_from_teams: true` và `conversation`. Mỗi lần gọi tải tối đa **Messages to fetch from Teams** tin rồi mới tìm. Kết quả có `more_in_teams: true` nếu Teams còn tin cũ hơn.
+
+## Kho tin và tìm kiếm
+
+Plugin lưu vào một file SQLite, `~/.config/enconvo/teams_bot/teams.db`:
+
+- Mọi tin bot nhận được (có hay không @mention) và mọi tin bot trả lời, kèm người gửi, thời gian, nơi chat, link tới tin trên Teams và dữ liệu gốc Teams gửi.
+- **Tin sửa trên Teams** được cập nhật. **Tin xóa trên Teams** bị xóa nội dung, dữ liệu gốc và file; chỉ còn dấu "đã xóa". Việc này chỉ xảy ra khi Teams báo việc xóa cho bot; khi thử xóa bằng Graph API, Teams không báo.
+- **File:** file gửi trong chat 1-1 và ảnh dán vào tin được tải về `~/.config/enconvo/teams_bot/files/` (tối đa 50 MB mỗi file) và đưa cho agent đọc. File chia sẻ trong nhóm hoặc channel nằm trên SharePoint: plugin chỉ lưu tên và link.
+- **Thời hạn lưu:** *Keep messages (days)* (mặc định 0: giữ mãi) và *Keep files (days)* (mặc định 90: sau đó chỉ còn tên và link). Plugin dọn mỗi 6 giờ.
+
+Agent tìm trong kho qua route `teams_bot/history` (skill `teams_bot` hướng dẫn agent cách dùng):
+
+- **Theo từ khóa** (tìm kiếm toàn văn FTS5 của SQLite): gõ có dấu hay không dấu đều được, `đ` = `d`; tìm được cả một phần của từ (từ 3 ký tự). Lọc theo nơi chat, người gửi, ngày.
+- **Theo nghĩa** (embedding): cứ khoảng 10 tin liên tiếp của một nơi chat được gộp thành một đoạn, rồi tính embedding bằng `embeddings/embed` của Enconvo (model embedding đang chọn trong Enconvo) ở chế độ nền. Câu hỏi "có bàn chuyện tăng giá không" tìm được đoạn viết "điều chỉnh đơn giá".
+- Hai kết quả được gộp và xếp hạng chung. `around_id` cho xem các tin xung quanh một kết quả.
+- `teams_bot/conversations` liệt kê các nơi chat đã lưu.
+
+**Memory:** plugin không tự ghi Memory. Agent có bật Memory (như Trợ lý chính) tự ghi ý chốt như với mọi chat khác; mỗi tin gửi cho agent có kèm link Teams để ý chốt có nguồn. Lưu ý Memory dùng chung cho mọi agent và mọi chat.
 
 ## Bắt đầu lại
 
 - `/new` bắt đầu chat agent mới. Agent đang chọn được giữ nguyên.
 - `/agent <tên>` chuyển agent, đồng thời bắt đầu chat mới.
-- **New chat after idle hours:** nếu cuộc trò chuyện im lặng lâu hơn số giờ này, tin kế tiếp tự mở chat mới. Mặc định 0: không bao giờ tự mở. Nên đặt khoảng 8–24 giờ cho group chat và channel, để chat agent không phình to.
+- **New chat after idle hours:** nếu cuộc trò chuyện im lặng lâu hơn số giờ này, tin kế tiếp tự mở chat mới. Mặc định 0: không bao giờ tự mở. Nên đặt khoảng 8–24 giờ cho group chat và channel, để chat agent không phình to; tin cũ vẫn tìm được trong kho.
 - Nếu chat agent cũ không còn (bị xóa trong Enconvo), bot tự mở chat mới cho tin đó.
 
 ## Thứ tự và đồng thời

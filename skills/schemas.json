@@ -12,6 +12,28 @@
     "routePath": "teams_bot/stop_teams_bot"
   },
   {
+    "name": "conversations",
+    "title": "conversations",
+    "description": "Lists the Microsoft Teams conversations the Teams bot has archived: 1:1 chats, group chats and channel threads, with their keys (for teams_bot/history), names, message counts and last message time.",
+    "routePath": "teams_bot/conversations",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    }
+  },
+  {
+    "name": "history",
+    "title": "history",
+    "description": "Searches every Microsoft Teams message the Teams bot has seen (messages in its chats and channels, its own replies, and the files on them), by keyword and by meaning. In group chats it can also load older messages from Teams first. Each result has the message id, conversation, sender, time, text, files (local path or link) and a Teams link to cite.",
+    "routePath": "teams_bot/history",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    }
+  },
+  {
     "name": "start",
     "title": "start",
     "description": "Starts the Microsoft Teams bot with the saved settings (or restarts it after a settings change) and keeps it on across Enconvo restarts. Answers the bot's status.",
