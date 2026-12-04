@@ -7,7 +7,7 @@ verify = "With tempauth unused, a file sent to the bot in a 1:1 chat reaches the
 hitl = true
 risk = "high"
 references = ["issue — https://github.com/hoangvantuan/enconvo-teams-bot/issues/12", "docs — https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/bots-filesv4"]
-notes = ["Microsoft docs (updated 2026-11-20): code change now; File.ReadSelected.User only from 2027-01-15, since Teams refuses the manifest before then; downloads without a token get HTTP 401 from 2027-03-01.", "Decision 2026-12-04: issue #12 dated the hard deadline 2027-01-15; the docs make it 2027-03-01, with the manifest step on or after 2027-01-15.", "Decision 2026-12-04: anh Tuấn adds the certificate to the Entra app himself; the build prepares the key pair and step-by-step instructions. Priority stays P1: code done before 2027-01-15.", "High risk: beyond the criteria, test a real 1:1 file download with the token on the live tenant before 2027-03-01."]
+notes = ["Microsoft docs (updated 2026-11-20): code change now; File.ReadSelected.User only from 2027-01-15, since Teams refuses the manifest before then; downloads without a token get HTTP 401 from 2027-03-01.", "Decision 2026-12-04: issue #12 dated the hard deadline 2027-01-15; the docs make it 2027-03-01, with the manifest step on or after 2027-01-15.", "Decision 2026-12-04: anh Tuấn adds the certificate to the Entra app himself; the build prepares the key pair and step-by-step instructions. Priority stays P1: code done before 2027-01-15.", "Decision 2026-12-04: anh Tuấn prefers the agent to read files through Composio with his Microsoft account (the bot may read what he can read; the files are not sensitive), so the plugin would keep only links. This replaces the certificate plan once the open question below is settled.", "Spike 2026-12-04: Composio reached a colleague-OneDrive chat file end to end (resolve by link, then download); four SharePoint project-site links from the Solution chat failed (accessDenied by link, HTTP 404 by path).", "Open question: why do SharePoint project-site file links fail through Composio while OneDrive chat files work?", "High risk: beyond the criteria, test a real 1:1 file download with the token on the live tenant before 2027-03-01."]
 refine = true
 
 [[entry]]
@@ -43,5 +43,5 @@ verify = "An image posted with an @mention in a group chat and in a channel reac
 hitl = false
 risk = "low"
 references = ["issue — https://github.com/hoangvantuan/enconvo-teams-bot/issues/11", "docs — https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/agents-inline-images"]
-notes = ["Files and images of messages read through Graph are out of scope; they wait on admin consent in issue #16."]
+notes = ["Files and images of messages read through Graph are out of scope; they wait on admin consent in issue #16.", "Dropped: 2026-12-04 anh Tuấn sent images to the bot in a group chat, a channel and 1:1, and the agent read them all; the code already downloads image/* attachments in every scope."]
 refine = true
