@@ -3,7 +3,7 @@ title: 'Bind a Teams group chat or channel to an Enconvo Project; its Lead answe
 type: feature
 ticket: '2'
 created: '2026-12-04'
-status: built
+status: done
 baseline_revision: '06377ea494e9656b46a9d6279ef689144ed1ebbd'
 route: full
 route_source: auto
