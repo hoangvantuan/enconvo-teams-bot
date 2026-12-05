@@ -456,7 +456,7 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
             if (gap.completed) {
                 said = gap.completed.text || said;
                 files = gap.completed.files;
-                log("INFO", `Added what Teams left out of the @mention (cards, ${files.length} files) from its Graph copy`);
+                log("INFO", `Added the cards or files Teams left out of the @mention from its Graph copy (${files.length} files in all)`);
             }
             if (gap.truncated) {
                 gapNote = missingNote(key, `some older messages of this ${place} were not read (the read limit, or Teams refused).`);
