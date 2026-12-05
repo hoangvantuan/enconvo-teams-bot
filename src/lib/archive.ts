@@ -11,6 +11,8 @@ import { type Credentials, downloadAttachment, getTeamChannels, readChatMessages
 import { type ConversationInfo, fuseRankings, isoTime, type SearchFilters, Store, type StoredFile, type StoredMessage } from "./store.js";
 import {
     type Activity,
+    type ChangeKind,
+    changeKind,
     cleanText,
     conversationKey,
     conversationKind,
@@ -22,7 +24,7 @@ import {
 
 // Enconvo's API server outlives plugin updates, and so does whatever is kept on globalThis. Bump the
 // version when Store changes so new code never reuses an instance of the old class.
-const STORE_KEY = "__enconvo_teams_bot_store_v4__";
+const STORE_KEY = "__enconvo_teams_bot_store_v5__";
 const WORKER_KEY = "__enconvo_teams_bot_worker__";
 const MAX_FILE_BYTES = 50 * 1_048_576;
 const CHUNK_MESSAGES = 10;
@@ -171,18 +173,36 @@ function removeFiles(paths: string[]): void {
     for (const file of paths) fs.rmSync(file, { force: true });
 }
 
-/** Applies an edit or delete made in Teams. */
-export function recordChange(activity: Activity): boolean {
-    const store = getStore();
-    if (!activity.id) return false;
+/** A change made in Teams and applied to the archive. */
+export interface AppliedChange {
+    /** The changed message: as it was before a delete, as it is now after an edit or restore. */
+    message: StoredMessage;
+    change: ChangeKind;
+    /** The new text of an edited or restored message. */
+    text?: string;
+}
+
+/**
+ * Applies an edit, delete or restore made in Teams. Answers what changed, or undefined when the
+ * message is not in the archive (or was already deleted there).
+ */
+export function recordChange(activity: Activity, store: Store = getStore()): AppliedChange | undefined {
+    const change = changeKind(activity);
+    if (!activity.id || !change) return undefined;
     const id = store.findByActivity(activity.id, conversationKey(activity)) ?? store.findByActivity(activity.id);
-    if (!id) return false;
-    if (activity.type === "messageDelete") {
+    if (!id) return undefined;
+    if (change === "deleted") {
+        // Read first: a deleted message no longer comes back from getMessages.
+        const message = store.getMessages([id])[0];
         removeFiles(store.deleteMessage(id));
-        return true;
+        return message && { message, change };
     }
-    store.editMessage(id, cleanText(activity), activity);
-    return true;
+    // A late edit of a deleted message must not bring it back: only a restore does.
+    if (change === "edited" && !store.getMessages([id])[0]) return undefined;
+    const text = cleanText(activity);
+    store.editMessage(id, text, activity);
+    const message = store.getMessages([id])[0];
+    return message && { message, change, text };
 }
 
 // ---- messages Teams did not send ---------------------------------------

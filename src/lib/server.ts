@@ -1,19 +1,21 @@
 import { randomUUID } from "crypto";
 import http from "http";
-import { chooseAgent, getConversation, listAgents, type NewChatReason, planTurn, resetSession, runTurn, store, type TurnReport } from "./agent.js";
-import { closeStore, fillChatGap, recordChange, recordIncoming, recordReply, startArchiveWorker, stopArchiveWorker } from "./archive.js";
+import { chooseAgent, getConversation, listAgents, type NewChatReason, planTurn, resetSession, runTurn, store, type TurnReport, updateConversation } from "./agent.js";
+import { type AppliedChange, closeStore, fillChatGap, recordChange, recordIncoming, recordReply, startArchiveWorker, stopArchiveWorker } from "./archive.js";
 import { AuthError, verifyBotFrameworkToken } from "./auth.js";
 import { resumeGapReads } from "./backfill.js";
 import { type BotConfig, loadConfig, log, missingSettings } from "./config.js";
 import { recordEvent, shortError } from "./events.js";
 import { checkMessageAccess, type ConversationRef, type Credentials, getBotToken, sendText, sendTyping } from "./connector.js";
 import { bindingKey, findProject, listProjects, pickProject, projectLead } from "./projects.js";
-import type { Binding, ConversationInfo, StoredMessage } from "./store.js";
+import type { Binding, ConversationInfo, PendingChange, StoredMessage } from "./store.js";
 import {
     type Activity,
     type BotCommand,
     type ContextMessage,
     type ConversationKind,
+    changeKind,
+    changeNote,
     cleanText,
     composePrompt,
     conversationInstructions,
@@ -510,7 +512,10 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
         });
         // What only makes sense in the chat that is being continued: a new chat never asked anyone
         // anything, so the note saying who else wrote goes with the continued chat alone.
-        const turnNotes = [...notes];
+        // Edits, deletes and restores of messages the agent already has: a new chat reads their
+        // current state in the recap instead.
+        const pendingChanges = conversation.pendingChanges ?? [];
+        const turnNotes = [...notes, ...pendingChanges.map(changeNote)];
         if (plan.fromSomeoneElse) {
             turnNotes.push(`[Note: ${plan.fromSomeoneElse} is not the person you asked; this may not answer your question.]`);
         }
@@ -565,6 +570,15 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
                 noteCount = (facts.chat === "continued" ? turnNotes : notes).length;
             },
         });
+        // The agent has the message now, in the continued chat or a new one: the changes are told.
+        // A failed write must not turn the agent's answer into an error; the notes come again next turn.
+        if (pendingChanges.length) {
+            try {
+                clearPendingChanges(key, pendingChanges);
+            } catch (error) {
+                log("WARN", "Could not clear the edit and delete notes the agent was given", error);
+            }
+        }
     } catch (error) {
         callError = shortError(error);
         if (error instanceof TurnRefused) {
@@ -610,6 +624,68 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
             prompt_chars: report?.promptChars,
             files: fileCount,
             reply_chars: answer.length,
+        }));
+    }
+}
+
+/** Drops the queued changes a turn carried; a change queued since then stays for the next turn. */
+function clearPendingChanges(key: string, told: PendingChange[]): void {
+    const done = new Set(told.map((change) => JSON.stringify(change)));
+    updateConversation(key, (state) => {
+        const left = (state.pendingChanges ?? []).filter((change) => !done.has(JSON.stringify(change)));
+        return { ...state, pendingChanges: left.length ? left : undefined };
+    });
+}
+
+/**
+ * Applies an edit, delete or restore made in Teams to the archive. When the agent had already been
+ * given that message, the change waits in the conversation's state for the next turn that continues
+ * the saved agent chat, one entry per message (the latest change wins). Every change writes one
+ * `change` event, without the text.
+ */
+export function handleChange(activity: Activity): void {
+    const change = changeKind(activity);
+    if (!change) return;
+    const archive = store();
+    let applied: AppliedChange | undefined;
+    let queued = false;
+    try {
+        applied = recordChange(activity, archive);
+        if (applied) {
+            const { message } = applied;
+            if (archive.alreadySeen(message.id, getConversation(message.conversationKey).contextFromId)) {
+                const entry: PendingChange = {
+                    messageId: message.id,
+                    change,
+                    senderName: message.senderName,
+                    createdAt: message.createdAt,
+                    ...(applied.text !== undefined ? { text: applied.text } : {}),
+                };
+                updateConversation(
+                    message.conversationKey,
+                    (state) => ({
+                        ...state,
+                        pendingChanges: [...(state.pendingChanges ?? []).filter((p) => p.messageId !== message.id), entry],
+                    }),
+                    message.kind,
+                );
+                queued = true;
+            }
+        }
+    } finally {
+        log(
+            "INFO",
+            `${activity.type} (${activity.channelData?.eventType ?? "?"}) for message ${activity.id}: ` +
+                `${applied ? (queued ? "applied; the agent hears of it next turn" : "applied") : "not in the archive"}`,
+        );
+        recordEvent(() => ({
+            type: "change",
+            conversation: applied?.message.conversationKey ?? conversationKey(activity),
+            kind: applied?.message.kind ?? conversationKind(activity),
+            change,
+            message_id: applied?.message.id,
+            in_archive: applied !== undefined,
+            queued,
         }));
     }
 }
@@ -687,10 +763,7 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse): P
     if (activity.type === "message") {
         enqueue(activity.conversation.id, () => handleMessage(config, activity));
     } else if (activity.type === "messageUpdate" || activity.type === "messageDelete") {
-        enqueue(activity.conversation.id, async () => {
-            const applied = recordChange(activity);
-            log("INFO", `${activity.type} (${activity.channelData?.eventType ?? "?"}) for message ${activity.id}: ${applied ? "applied" : "not in the archive"}`);
-        });
+        enqueue(activity.conversation.id, async () => handleChange(activity));
     } else if (activity.type === "messageReaction") {
         if (!fromOtherTenant(config, activity)) recordEvent(() => reactionEvent(activity));
     } else {

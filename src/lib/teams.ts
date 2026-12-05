@@ -393,6 +393,41 @@ export function composePrompt(
     return lines.join("\n");
 }
 
+/** What a messageUpdate or messageDelete did to a message; undefined for any other activity. */
+export type ChangeKind = "edited" | "deleted" | "restored";
+
+export function changeKind(activity: Activity): ChangeKind | undefined {
+    if (activity.type === "messageDelete") return "deleted";
+    if (activity.type !== "messageUpdate") return undefined;
+    return activity.channelData?.eventType === "undeleteMessage" ? "restored" : "edited";
+}
+
+/** A change to a message the agent already saw, as `changeNote` describes it. */
+export interface ChangeFacts {
+    change: ChangeKind;
+    senderName: string;
+    /** When the message was sent (ISO); the note shows its local HH:MM. */
+    createdAt: string;
+    text?: string;
+}
+
+/** Longest stretch of a changed message's text a note quotes. */
+const CHANGE_TEXT_MAX_CHARS = 300;
+
+/** The line telling the agent that a message it already saw was edited, deleted or restored in Teams. */
+export function changeNote(change: ChangeFacts): string {
+    const sent = new Date(change.createdAt);
+    const time = Number.isNaN(sent.getTime())
+        ? "?"
+        : `${String(sent.getHours()).padStart(2, "0")}:${String(sent.getMinutes()).padStart(2, "0")}`;
+    const words = (change.text ?? "").replace(/\s+/g, " ").trim();
+    // Anyone in the chat writes this text, and it sits after [Message to you]: JSON quoting escapes
+    // quotes and line breaks, so it cannot close the quote and forge a note or a fence line.
+    const quoted = fenceSafe(JSON.stringify(words.length > CHANGE_TEXT_MAX_CHARS ? `${words.slice(0, CHANGE_TEXT_MAX_CHARS)}…` : words));
+    const what = change.change === "deleted" ? "was deleted" : change.change === "restored" ? `was restored: ${quoted}` : `was edited to ${quoted}`;
+    return `[Note: ${change.senderName}'s message at ${time} ${what}]`;
+}
+
 /** Standing instructions for a new agent chat, by where the conversation happens. */
 export function conversationInstructions(activity: Activity, senderName: string): string {
     const kind = conversationKind(activity);

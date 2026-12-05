@@ -47,6 +47,24 @@ export interface ConversationState {
      * it sends the bot an activity again, which clears this.
      */
     gapReadRefused?: number;
+    /**
+     * Edits, deletes and restores made in Teams to messages the agent had already been given, waiting
+     * to be told on the next turn that continues the saved agent chat. One entry per message.
+     */
+    pendingChanges?: PendingChange[];
+}
+
+/** A change made in Teams to a message the agent had already been given. */
+export interface PendingChange {
+    /** Archive id of the changed message. */
+    messageId: number;
+    change: "edited" | "deleted" | "restored";
+    /** The archived sender name. */
+    senderName: string;
+    /** When the message was first sent (ISO). */
+    createdAt: string;
+    /** The new text of an edited or restored message. */
+    text?: string;
 }
 
 export interface ConversationInfo {
@@ -458,7 +476,8 @@ export class Store {
             const row = this.db.prepare("SELECT sender_name, chunk_id FROM messages WHERE id = ?").get(id) as Row | undefined;
             if (!row) return;
             this.db
-                .prepare("UPDATE messages SET text = ?, norm = ?, edited_at = ?, raw = COALESCE(?, raw) WHERE id = ?")
+                // Clearing the deleted mark makes a message restored in Teams (undeleteMessage) visible again.
+                .prepare("UPDATE messages SET text = ?, norm = ?, edited_at = ?, raw = COALESCE(?, raw), deleted_at = NULL WHERE id = ?")
                 .run(text, normalize(`${row.sender_name} ${text}`), nowIso(), raw === undefined ? null : JSON.stringify(raw), id);
             this.dropChunk(row.chunk_id as number | null);
         });
@@ -605,6 +624,20 @@ export class Store {
             params.push(uptoId);
         }
         return this.window(where, params, maxChars).messages;
+    }
+
+    /**
+     * Whether a person's message has already reached the agent, by the rule `recentMessages` uses:
+     * archived up to the anchor `uptoId` (the agent's `contextFromId`), or sent before it. A message
+     * from the bot, or a conversation without an anchor, answers false.
+     */
+    alreadySeen(id: number, uptoId: number | undefined): boolean {
+        if (uptoId === undefined) return false;
+        const row = this.db.prepare("SELECT from_bot, created_at FROM messages WHERE id = ?").get(id) as Row | undefined;
+        if (!row || row.from_bot) return false;
+        if (id <= uptoId) return true;
+        const anchor = this.anchorOf(uptoId);
+        return anchor !== undefined && String(row.created_at) < anchor.at;
     }
 
     /** Adds "sent before `beforeId`" by send time, falling back to archive order when it is gone. */
