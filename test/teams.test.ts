@@ -242,3 +242,152 @@ test("graphMessageToActivity reads a Graph chat message like a Teams activity", 
     ];
     for (const message of skipped) assert.equal(graphMessageToActivity(message, chat, bot), undefined);
 });
+
+/** A card as Workflows (Power Automate "Post card in a chat or channel") posts it. */
+const WORKFLOWS_CARD = {
+    type: "AdaptiveCard",
+    $schema: "http://adaptivecards.io/schemas/adaptive-card.json",
+    version: "1.4",
+    body: [
+        { type: "TextBlock", text: "Invoice INV-2041 needs approval", weight: "Bolder", size: "Medium", wrap: true },
+        {
+            type: "ColumnSet",
+            columns: [
+                { type: "Column", width: "auto", items: [{ type: "Image", url: "https://example.com/avatar.png", size: "Small" }] },
+                { type: "Column", width: "stretch", items: [{ type: "TextBlock", text: "Requested by Lan Pham", isSubtle: true, wrap: true }] },
+            ],
+        },
+        {
+            type: "FactSet",
+            facts: [
+                { title: "Amount", value: "$12,400" },
+                { title: "Vendor", value: "Contoso Ltd" },
+            ],
+        },
+    ],
+    actions: [{ type: "Action.OpenUrl", title: "Open in Approvals", url: "https://make.powerautomate.com/approvals" }],
+};
+
+test("graphMessageToActivity keeps a Workflows card and cleanText reads its text, facts and actions", () => {
+    const activity = graphMessageToActivity(
+        {
+            id: "1796323901200",
+            messageType: "message",
+            createdDateTime: "2026-12-03T19:00:00.000Z",
+            from: { user: null, application: { id: "wf-app", displayName: "Workflows" } },
+            body: { contentType: "html", content: '<attachment id="9f2c1a7e8b3d4c55a1e0f6b2d7c48e91"></attachment>' },
+            attachments: [
+                {
+                    id: "9f2c1a7e8b3d4c55a1e0f6b2d7c48e91",
+                    contentType: "application/vnd.microsoft.card.adaptive",
+                    contentUrl: null,
+                    content: JSON.stringify(WORKFLOWS_CARD),
+                    name: null,
+                },
+            ],
+        },
+        { id: "19:abc@thread.v2" },
+        { appId: "app-1" },
+    )!;
+    assert.equal(activity.from?.name, "Workflows");
+    assert.equal(
+        cleanText(activity),
+        "[Card: Invoice INV-2041 needs approval\nRequested by Lan Pham\nAmount: $12,400\nVendor: Contoso Ltd\nOpen in Approvals]",
+    );
+});
+
+test("cleanText reads a card sent in an activity: rich text, containers, action sets and show-card", () => {
+    const activity: Activity = {
+        recipient: bot,
+        text: "Build report",
+        attachments: [
+            { contentType: "text/html", content: "<p>Build report</p>" },
+            {
+                contentType: "application/vnd.microsoft.card.adaptive",
+                content: {
+                    type: "AdaptiveCard",
+                    body: [
+                        {
+                            type: "RichTextBlock",
+                            inlines: [{ type: "TextRun", text: "Pipeline " }, { type: "TextRun", text: "main-ci", weight: "Bolder" }, " failed"],
+                        },
+                        {
+                            type: "Container",
+                            selectAction: { type: "Action.OpenUrl", title: "tap target", url: "https://ci.example.com/42" },
+                            items: [
+                                { type: "TextBlock", text: "Owner: <at>Lan Pham</at>" },
+                                { type: "ActionSet", actions: [{ type: "Action.Submit", title: "Retry" }] },
+                            ],
+                        },
+                    ],
+                    actions: [
+                        { type: "Action.ShowCard", title: "Details", card: { type: "AdaptiveCard", body: [{ type: "TextBlock", text: "Step 3 timed out" }] } },
+                    ],
+                },
+            },
+        ],
+    };
+    assert.equal(cleanText(activity), "Build report\n[Card: Pipeline main-ci failed\nOwner: @Lan Pham\nRetry\nDetails\nStep 3 timed out]");
+});
+
+test("cleanText reads a forwarded message and a code snippet, and skips Loop components", () => {
+    const forwarded: Activity = {
+        recipient: bot,
+        text: '<p>FYI</p><attachment id="1727881360458"></attachment>',
+        attachments: [
+            {
+                contentType: "forwardedMessageReference",
+                // Graph's documented shape (chatmessage-get, forwarded message example).
+                content: JSON.stringify({
+                    originalMessageId: "1727881360458",
+                    originalMessageContent: "\n<p>The release moves to <b>Thursday</b></p>\n",
+                    originalConversationId: "19:97641583cf154265a237da28ebbde27a@thread.v2",
+                    originalSentDateTime: "2024-10-02T15:02:40.458+00:00",
+                    originalMessageSender: {
+                        application: null,
+                        device: null,
+                        user: { userIdentityType: "aadUser", id: "u-9", displayName: "Hoa Tran" },
+                    },
+                }),
+            },
+        ],
+    };
+    assert.equal(cleanText(forwarded), "FYI\n[Forwarded from Hoa Tran: The release moves to Thursday]");
+    // Graph's own example has no sender name.
+    const anonymous: Activity = {
+        ...forwarded,
+        attachments: [
+            { contentType: "forwardedMessageReference", content: { originalMessageContent: "<p>hello</p>", originalMessageSender: { user: { displayName: null } } } },
+        ],
+    };
+    assert.equal(cleanText(anonymous), "FYI\n[Forwarded message: hello]");
+
+    const snippet: Activity = {
+        text: "",
+        attachments: [
+            {
+                contentType: "application/vnd.microsoft.card.codesnippet",
+                content: JSON.stringify({
+                    name: "cleanup-logs.ps1",
+                    language: "PowerShell",
+                    codeSnippetUrl: "https://us-api.asm.skype.com/v1/objects/0-wus-d3-abc/views/original",
+                    wrapText: true,
+                }),
+            },
+        ],
+    };
+    assert.equal(cleanText(snippet), "[Code snippet: cleanup-logs.ps1 (PowerShell)]");
+    const unnamed: Activity = { attachments: [{ contentType: "application/vnd.microsoft.card.codesnippet", content: { name: "", language: "Python" } }] };
+    assert.equal(cleanText(unnamed), "[Code snippet: Python]");
+
+    // A Loop component comes as a fluidEmbedCard plus an empty placeholder snippet: neither has text to read.
+    const loop: Activity = {
+        text: "<p>see the table</p>",
+        attachments: [
+            { contentType: "application/vnd.microsoft.card.fluidEmbedCard", content: '{"componentUrl":"https://contoso.sharepoint.com/x","sourceType":"Compose"}' },
+            { contentType: "application/vnd.microsoft.card.codesnippet", content: "{}" },
+            { contentType: "application/vnd.microsoft.card.adaptive", content: "not json" },
+        ],
+    };
+    assert.equal(cleanText(loop), "see the table");
+});

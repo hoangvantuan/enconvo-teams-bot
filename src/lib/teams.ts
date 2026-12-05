@@ -98,6 +98,7 @@ function decodeEntities(text: string): string {
  * - removes the bot's own @mention, keeps other people's mentions as `@Name`
  * - turns a quoted reply (blockquote) into `> ` lines
  * - drops the remaining HTML
+ * - adds the text of each card, code snippet and forwarded message attached (see attachmentText)
  */
 export function cleanText(activity: Activity): string {
     let text = activity.text ?? "";
@@ -125,12 +126,84 @@ export function cleanText(activity: Activity): string {
         .replace(/<br\s*\/?>/gi, "\n")
         .replace(/<\/p>\s*<p>/gi, "\n")
         .replace(/<[^>]+>/g, "");
-    return decodeEntities(text)
+    const plain = decodeEntities(text)
         .split("\n")
         .map((line) => line.replace(/[ \t]+/g, " ").trim())
         .join("\n")
         .replace(/\n{3,}/g, "\n\n")
         .trim();
+    return [plain, ...(activity.attachments ?? []).map(attachmentText)].filter(Boolean).join("\n");
+}
+
+/** Graph sends an attachment's content as a JSON string, Teams activities as an object. */
+function parseContent(content: unknown): Record<string, unknown> | undefined {
+    if (typeof content === "string") {
+        try {
+            content = JSON.parse(content);
+        } catch {
+            return undefined;
+        }
+    }
+    return content && typeof content === "object" ? (content as Record<string, unknown>) : undefined;
+}
+
+/** The text on an Adaptive Card: text blocks, rich text, facts and button titles, in order (show-card cards included). */
+function cardLines(node: unknown, lines: string[]): string[] {
+    if (Array.isArray(node)) {
+        for (const item of node) cardLines(item, lines);
+        return lines;
+    }
+    if (!node || typeof node !== "object") return lines;
+    const element = node as Record<string, unknown>;
+    const type = typeof element.type === "string" ? element.type : "";
+    if (type === "TextBlock" && typeof element.text === "string") lines.push(element.text);
+    else if (type === "RichTextBlock" && Array.isArray(element.inlines)) {
+        lines.push(element.inlines.map((run) => (typeof run === "string" ? run : String((run as { text?: unknown })?.text ?? ""))).join(""));
+    } else if (type === "FactSet" && Array.isArray(element.facts)) {
+        for (const fact of element.facts as Array<{ title?: unknown; value?: unknown }>) {
+            lines.push([fact?.title, fact?.value].filter((part) => typeof part === "string" && part).join(": "));
+        }
+    } else {
+        if (type.startsWith("Action.") && typeof element.title === "string") lines.push(element.title);
+        // Containers, columns, tables, action sets and show-card cards hold more elements. A selectAction
+        // (a tap target) shows no title, and a fallback repeats what the card already says.
+        for (const [key, value] of Object.entries(element)) {
+            if (key !== "fallback" && key !== "selectAction" && typeof value === "object") cardLines(value, lines);
+        }
+    }
+    return lines;
+}
+
+/**
+ * The text of an attachment that carries some: an Adaptive Card, a code snippet or a forwarded message.
+ * Files, Loop components and quotes (`messageReference`, undocumented) answer "".
+ */
+function attachmentText(attachment: Attachment): string {
+    const type = attachment.contentType ?? "";
+    const content = parseContent(attachment.content);
+    if (!content) return "";
+    if (type === "application/vnd.microsoft.card.adaptive") {
+        const lines = cardLines(content, [])
+            // Workflows writes mentions on a card as <at>Name</at>, like message text.
+            .map((line) => line.replace(/<at>([^<]*)<\/at>/gi, "@$1").trim())
+            .filter(Boolean);
+        return lines.length ? `[Card: ${lines.join("\n")}]` : "";
+    }
+    if (type === "application/vnd.microsoft.card.codesnippet") {
+        // The code itself sits behind codeSnippetUrl, which needs a Teams sign-in.
+        const name = typeof content.name === "string" ? content.name.trim() : "";
+        const language = typeof content.language === "string" ? content.language.trim() : "";
+        const label = name && language ? `${name} (${language})` : name || language;
+        return label ? `[Code snippet: ${label}]` : "";
+    }
+    if (type === "forwardedMessageReference") {
+        const original = typeof content.originalMessageContent === "string" ? cleanText({ text: content.originalMessageContent }) : "";
+        if (!original) return "";
+        const sender = content.originalMessageSender as { user?: GraphIdentity | null; application?: GraphIdentity | null } | undefined;
+        const name = sender?.user?.displayName || sender?.application?.displayName;
+        return name ? `[Forwarded from ${name}: ${original}]` : `[Forwarded message: ${original}]`;
+    }
+    return "";
 }
 
 interface GraphIdentity {
@@ -147,7 +220,7 @@ export interface GraphChatMessage {
     from?: { user?: GraphIdentity | null; application?: GraphIdentity | null } | null;
     body?: { contentType?: string; content?: string | null };
     mentions?: Array<{ mentionText?: string; mentioned?: { user?: GraphIdentity | null; application?: GraphIdentity | null } | null }>;
-    attachments?: Array<{ contentType?: string | null; contentUrl?: string | null; name?: string | null }>;
+    attachments?: Array<{ contentType?: string | null; contentUrl?: string | null; content?: string | null; name?: string | null }>;
 }
 
 /**
@@ -191,8 +264,14 @@ export function graphMessageToActivity(
         conversation: { id: chat.id, conversationType: "groupChat", tenantId: chat.tenantId },
         entities,
         attachments: (message.attachments ?? [])
-            .filter((a) => a.contentUrl)
-            .map((a) => ({ contentType: a.contentType ?? undefined, contentUrl: a.contentUrl ?? undefined, name: a.name ?? undefined })),
+            // Files have a contentUrl; cards, code snippets and forwarded messages carry their content instead.
+            .filter((a) => a.contentUrl || a.content)
+            .map((a) => ({
+                contentType: a.contentType ?? undefined,
+                contentUrl: a.contentUrl ?? undefined,
+                content: a.content ?? undefined,
+                name: a.name ?? undefined,
+            })),
     };
 }
 
