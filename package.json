@@ -159,7 +159,7 @@
     "dev": "enconvo plugin build --dev",
     "validate": "enconvo plugin validate",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test test/*.test.ts",
+    "test": "node scripts/test.mjs",
     "teams-app": "node scripts/make-teams-app.mjs"
   },
   "dependencies": {
