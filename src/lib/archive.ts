@@ -24,7 +24,7 @@ import {
 
 // Enconvo's API server outlives plugin updates, and so does whatever is kept on globalThis. Bump the
 // version when Store changes so new code never reuses an instance of the old class.
-const STORE_KEY = "__enconvo_teams_bot_store_v5__";
+const STORE_KEY = "__enconvo_teams_bot_store_v6__";
 const WORKER_KEY = "__enconvo_teams_bot_worker__";
 const MAX_FILE_BYTES = 50 * 1_048_576;
 const CHUNK_MESSAGES = 10;
@@ -241,6 +241,52 @@ async function archiveFromGraph(
     return { added, mentions };
 }
 
+/** What the Graph copy of the message being handled added to what Teams delivered: its text and all its files. */
+export interface CompletedMessage {
+    text: string;
+    files: StoredFile[];
+}
+
+/**
+ * Teams delivers some messages to the bot without their attachments: a card added with a message extension
+ * comes as an empty placeholder, and a file posted in a group chat or channel can be missing altogether. The
+ * gap read already holds the Graph copy of the @mention being handled, which has them; this adds its cards
+ * (as text) and files to the archived message. Answers what changed, or undefined when the Graph copy
+ * brings nothing Teams had not delivered (the usual case, and every later read of the same message).
+ */
+async function completeFromGraph(
+    credentials: Credentials,
+    info: ConversationInfo,
+    activity: Activity,
+    messages: GraphChatMessage[],
+): Promise<CompletedMessage | undefined> {
+    const message = activity.id ? messages.find((m) => m.id === activity.id) : undefined;
+    if (!message || !activity.id) return undefined;
+    const store = getStore();
+    const id = store.findByActivity(activity.id, info.key);
+    if (!id) return undefined;
+    const read = graphMessageToActivity(message, { id: info.chatId ?? info.key, tenantId: credentials.tenantId }, { appId: credentials.appId });
+    const isExtra = (type?: string) => Boolean(type) && type !== "text/html";
+    const delivered = new Set((activity.attachments ?? []).map((a) => a.contentType).filter(isExtra));
+    const missing = (read?.attachments ?? []).filter((a) => isExtra(a.contentType) && !delivered.has(a.contentType));
+    if (!missing.length) return undefined;
+    // Teams' own text stays (it is what the person typed, mentions and all); only the attachments are added.
+    const completed: Activity = { ...activity, attachments: [...(activity.attachments ?? []), ...missing] };
+    const before = store.getMessages([id])[0];
+    const text = cleanText(completed);
+    const added = await saveAttachments(credentials, completed, id);
+    if (text === before?.text && !added.length) return undefined;
+    store.editMessage(id, text, completed, { edited: false });
+    return { text, files: store.getMessages([id])[0]?.files ?? [] };
+}
+
+/** What a gap read did; `completed` is set when it filled in the @mention being handled (see completeFromGraph). */
+export interface GapResult {
+    added: number;
+    truncated: boolean;
+    completed?: CompletedMessage;
+}
+
 /**
  * Reads a group chat's missed messages through Graph: newest first, back to the last boundary a
  * complete read reached (or the newest message from a person already archived, as 1.2 did — leaving out
@@ -259,7 +305,7 @@ export async function fillChatGap(
     credentials: Credentials,
     activity: Activity,
     limit: number,
-): Promise<{ added: number; truncated: boolean }> {
+): Promise<GapResult> {
     const info = conversationInfo(activity);
     if (info.kind === "channel" && limit > 0) return fillThreadGap(credentials, activity, info, limit);
     if (info.kind !== "groupChat" || limit <= 0) return { added: 0, truncated: false };
@@ -293,7 +339,8 @@ export async function fillChatGap(
     // Never back down: the background pass may have moved the boundary up, or got further down the
     // stretch, while this read was running.
     store.updateState(info.key, (state) => ({ ...state, ...mergeGapCursor(state, cursor) }), "groupChat");
-    return { added: archived.added, truncated };
+    const completed = await completeFromGraph(credentials, info, activity, read.messages);
+    return { added: archived.added, truncated, ...(completed ? { completed } : {}) };
 }
 
 /**
@@ -310,7 +357,7 @@ async function fillThreadGap(
     activity: Activity,
     info: ConversationInfo,
     limit: number,
-): Promise<{ added: number; truncated: boolean }> {
+): Promise<GapResult> {
     const rootId = info.threadRootId;
     if (!rootId || rootId === activity.id) return { added: 0, truncated: false };
     const store = getStore();
@@ -337,7 +384,8 @@ async function fillThreadGap(
     // never reach the older replies or the root it could not read.
     const cursor = { gapFilledUntil: read.incomplete ? (stopAt ?? GAP_START) : isoTime(activity.timestamp) };
     store.updateState(info.key, (state) => ({ ...state, ...mergeGapCursor(state, cursor) }), "channel");
-    return { added: archived.added, truncated: read.more || read.incomplete };
+    const completed = await completeFromGraph(credentials, { ...info, teamGroupId }, activity, read.messages);
+    return { added: archived.added, truncated: read.more || read.incomplete, ...(completed ? { completed } : {}) };
 }
 
 /**
