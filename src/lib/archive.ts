@@ -5,9 +5,9 @@
 import { NativeAPI } from "@enconvo/api";
 import fs from "fs";
 import path from "path";
-import { type BackfillDeps, fillGapsTick, gapCursorAfter, mergeGapCursor } from "./backfill.js";
+import { type BackfillDeps, fillGapsTick, GAP_START, gapCursorAfter, mergeGapCursor } from "./backfill.js";
 import { DATA_DIR, log } from "./config.js";
-import { type Credentials, downloadAttachment, getTeamChannels, readChatMessages } from "./connector.js";
+import { type Credentials, downloadAttachment, getTeamChannels, readChatMessages, readThreadMessages } from "./connector.js";
 import { type ConversationInfo, fuseRankings, isoTime, type SearchFilters, Store, type StoredFile, type StoredMessage } from "./store.js";
 import {
     type Activity,
@@ -203,8 +203,17 @@ async function archiveFromGraph(
     const oldestFirst = [...messages].sort((a, b) => Date.parse(a.createdDateTime) - Date.parse(b.createdDateTime));
     for (const message of oldestFirst) {
         if (store.findByActivity(message.id, info.key)) continue;
-        const activity = graphMessageToActivity(message, { id: chatId, tenantId: credentials.tenantId }, { appId: credentials.appId });
-        if (!activity) continue;
+        const read = graphMessageToActivity(message, { id: chatId, tenantId: credentials.tenantId }, { appId: credentials.appId });
+        if (!read) continue;
+        // A channel thread's message is kept under the thread's key, as a channel message.
+        const activity: Activity =
+            info.kind === "channel"
+                ? {
+                      ...read,
+                      conversation: { ...read.conversation, id: info.key, conversationType: "channel" },
+                      channelData: { channel: { id: chatId }, team: { aadGroupId: info.teamGroupId } },
+                  }
+                : read;
         await recordIncoming(credentials, activity);
         added++;
         if (mentionsBot(activity)) mentions++;
@@ -232,6 +241,7 @@ export async function fillChatGap(
     limit: number,
 ): Promise<{ added: number; truncated: boolean }> {
     const info = conversationInfo(activity);
+    if (info.kind === "channel" && limit > 0) return fillThreadGap(credentials, activity, info, limit);
     if (info.kind !== "groupChat" || limit <= 0) return { added: 0, truncated: false };
     const store = getStore();
     const previous = store.getState(info.key);
@@ -264,6 +274,50 @@ export async function fillChatGap(
     // stretch, while this read was running.
     store.updateState(info.key, (state) => ({ ...state, ...mergeGapCursor(state, cursor) }), "groupChat");
     return { added: archived.added, truncated };
+}
+
+/**
+ * Reads a channel thread's earlier messages through Graph on an @mention: its replies newest first, back to
+ * the thread's watermark (or the newest message from a person already archived), and its root post when
+ * not archived yet, `limit` messages at most. Channels have no background read, so unlike a group chat the
+ * watermark moves up to the @mention after any read that was not `incomplete`, one the limit cut short
+ * included: otherwise every @mention would read the same newest replies again and never reach the older
+ * ones. The agent is told once that older messages were not read, and can search the archive. An
+ * `incomplete` read leaves the watermark where it was (on a first read: the boundary it aimed at).
+ */
+async function fillThreadGap(
+    credentials: Credentials,
+    activity: Activity,
+    info: ConversationInfo,
+    limit: number,
+): Promise<{ added: number; truncated: boolean }> {
+    const rootId = info.threadRootId;
+    if (!rootId || rootId === activity.id) return { added: 0, truncated: false };
+    const store = getStore();
+    let teamGroupId = store.getConversationInfo(info.key)?.teamGroupId ?? info.teamGroupId;
+    const teamId = activity.channelData?.team?.id;
+    if (!teamGroupId && teamId && activity.serviceUrl) {
+        teamGroupId = (await getTeamChannels(credentials, activity.serviceUrl, teamId)).aadGroupId;
+    }
+    if (!teamGroupId) throw new Error("the team's Microsoft 365 group id is unknown, so the thread cannot be read from Teams");
+    const channelId = info.chatId ?? info.key.split(";")[0];
+    const stopAt = store.getState(info.key).gapFilledUntil ?? store.newestFromPeopleAt(info.key, activity.id);
+    const read = await readThreadMessages(
+        credentials,
+        { teamGroupId, channelId, rootId },
+        { limit, stopAt, includeRoot: !store.findByActivity(rootId, info.key) },
+    );
+    const archived = await archiveFromGraph(
+        credentials,
+        { ...info, teamGroupId },
+        read.messages.filter((m) => m.id !== activity.id),
+    );
+    // An incomplete read keeps aiming at the same boundary. A thread read for the first time records the
+    // boundary it aimed at: otherwise the next @mention would stop at the replies this read archived and
+    // never reach the older replies or the root it could not read.
+    const cursor = { gapFilledUntil: read.incomplete ? (stopAt ?? GAP_START) : isoTime(activity.timestamp) };
+    store.updateState(info.key, (state) => ({ ...state, ...mergeGapCursor(state, cursor) }), "channel");
+    return { added: archived.added, truncated: read.more || read.incomplete };
 }
 
 /**

@@ -71,14 +71,14 @@
           "name": "auto_fetch_group_context",
           "type": "checkbox",
           "title": "Auto-fetch group chat context",
-          "description": "When the bot is @mentioned in a group chat, read the messages it missed from Teams, so the agent sees what was said before it was called. Turning this off stops every read of missed group chat messages, in the background too (at startup, after the computer wakes, and for gaps longer than one read), and gives the agent only the messages Teams delivered to it. The setting below sets the limit for each read.",
+          "description": "When the bot is @mentioned in a group chat, read the messages it missed from Teams, so the agent sees what was said before it was called. Turning this off stops every read of missed group chat messages, in the background too (at startup, after the computer wakes, and for gaps longer than one read), and gives the agent only the messages Teams delivered to it. The setting below sets the limit for each read. It also covers channel threads: when @mentioned in a thread, the bot reads that thread's earlier messages from Teams (on @mention only).",
           "default": true
         },
         {
           "name": "fetch_messages",
           "type": "number",
           "title": "Messages to fetch from Teams",
-          "description": "The most messages the bot reads from Teams at one time: the group chat messages it missed when @mentioned, and the older ones an agent loads into the archive. Up to 200. 0 reads none. Needs Tenant ID and the RSC permission in the Teams app.",
+          "description": "The most messages the bot reads from Teams at one time: the group chat messages it missed when @mentioned, and the older ones an agent loads into the archive. It also caps each read of a channel thread when the bot is @mentioned there. Up to 200. 0 reads none. Needs Tenant ID and the RSC permission in the Teams app.",
           "default": 50
         },
         {

@@ -70,8 +70,19 @@ Details:
 - Each read fetches at most **Messages to fetch from Teams** messages (default 50, up to 200; 0 reads none). Needs **Tenant ID** and the RSC permission in that group (`/status` shows **Reads every message: yes**).
 - A read cut short by the limit or by a Graph error does not move the watermark; the bot records where to continue and the background loop finishes the rest, one chunk at a time. The watermark moves only when a read reaches it.
 - A cut-short read that finds only messages already in the archive (Teams delivered that stretch): the prompt does **not** say messages are missing, but the stretch is still recorded so the background loop checks it once more. The reason: a tunnel outage while the bot runs leaves a gap **below** the stretch Teams delivered, and only a deeper read finds it.
-- The **Auto-fetch group chat context** switch (on by default) turns off every backfill, on @mention and in the background. Turning it off does not set **Messages to fetch from Teams** to 0.
+- The **Auto-fetch group chat context** switch (on by default) turns off every backfill, on @mention (channel threads included) and in the background. Turning it off does not set **Messages to fetch from Teams** to 0.
 - Graph errors: the bot logs a WARN and answers as usual; the prompt gets a line telling the agent that messages are missing.
+
+### Channel threads
+
+When someone @mentions the bot in a channel thread, the bot reads that thread through Microsoft Graph too, so the agent sees what was said before it was asked: messages from before the bot was installed, messages sent while the computer was off or the tunnel was down, and messages from other bots and Workflows, which Teams never delivers.
+
+- The read runs **only on @mention**. There is no background read for channels, and `load_from_teams` works for group chats only.
+- The bot reads the thread's replies from the newest back to the thread's watermark (a thread without one stops at the latest message from a person already in the archive), then the root post if it is not archived yet. An @mention that is itself the root post reads nothing. Only this thread is read, never other threads of the channel.
+- Each read fetches at most **Messages to fetch from Teams** messages; the root post counts toward the limit. The **Auto-fetch group chat context** switch and **Tenant ID** apply as for group chats.
+- Messages read are archived under the thread's conversation and reach the agent in the unseen-messages block. Messages already in the archive and the bot's own posts are skipped.
+- After a read, the watermark moves up to the @mention, **even when the limit cut the read short**: with no background loop to finish the rest, keeping it would re-read the same newest replies on every @mention. That once, the prompt tells the agent older messages were not read; the agent can search the archive. A read Graph refused or that failed (403, network) leaves the watermark, so the next @mention tries again.
+- Graph errors, or a team whose Microsoft 365 group ID is unknown: the bot logs a WARN and answers as usual; the prompt says messages may be missing and points to `teams_bot/history`.
 
 ### After the backfill
 
@@ -203,10 +214,9 @@ Agents can also search only the current conversation: the `teams_bot/history` ro
 
 - **1:1 chats:** old messages cannot be read back with the current permissions (RSC does not apply to 1:1 chats). Messages sent to the bot while it is off or the computer sleeps are lost.
 - **Group chats:** messages written by other bots or agents are not delivered by Teams (per Microsoft's documentation); messages sent while the computer was off or asleep or the tunnel was down are filled in only on the next @mention or by the background loop, and not at all if the group has not granted RSC.
-- **Channels:** no backfill. Messages are lost in three cases: (a) messages from before the bot was installed or before RSC was granted; (b) messages sent while the computer running the bot was off or asleep, or the tunnel was down; (c) threads longer than 8,000 characters: the older part does not reach the agent in that turn and can only be found in the archive.
-- When @mentioned in a channel thread, the bot reads the earlier content **from the local archive**, not from Teams.
+- **Channels:** a thread is read from Teams only when the bot is @mentioned in it, at most **Messages to fetch from Teams** messages each time; there is no background read and no `load_from_teams`. Older replies beyond the limit stay unread (the agent is told so once), and nothing is read where Graph refuses (no RSC grant). Threads longer than 8,000 characters: the older part does not reach the agent in that turn and can only be found in the archive.
 - **Files:** images pasted into a message are downloaded and given to the agent (up to 50 MB each); other files have only a name and link, and the agent reads the link with its own tools. Adaptive Cards are read as text, below.
-- **Adaptive Cards, code snippets and forwarded messages:** their text is added to the message as plain lines, so it is searchable and reaches the agent; the original JSON stays in the archive. Cards from other bots and Workflows arrive only through the group chat backfill (Teams does not deliver them to the bot), so in channels they are not seen.
+- **Adaptive Cards, code snippets and forwarded messages:** their text is added to the message as plain lines, so it is searchable and reaches the agent; the original JSON stays in the archive. Cards from other bots and Workflows arrive only through reads from Teams (group chat backfill, and channel threads on @mention), since Teams does not deliver them to the bot.
   - Adaptive Card: `[Card: …]` with its text blocks, rich text, facts (`title: value`) and button titles, including those inside containers, columns and show-card cards.
   - Code snippet: `[Code snippet: <name> (<language>)]`. The code itself is not read: it sits behind a link that needs a Teams sign-in. Code blocks typed into the message itself are part of its text and are read.
   - Forwarded message: `[Forwarded from <sender>: <text>]`, or `[Forwarded message: <text>]` when Teams gives no sender name.

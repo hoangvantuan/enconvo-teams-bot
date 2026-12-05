@@ -160,14 +160,62 @@ export async function readChatMessages(
     options: { limit: number; before?: string; stopAt?: string; sleep?: (ms: number) => Promise<void> },
 ): Promise<ReadChatMessagesResult> {
     if (!credentials.tenantId) throw new Error("reading messages from Teams needs the Tenant ID in Settings");
-    const sleep = options.sleep ?? defaultSleep;
     // Written out as Graph documents it ($ kept, spaces as %20).
     let query = "$top=50&$orderby=createdDateTime%20desc";
     if (options.before) query += `&$filter=createdDateTime%20lt%20${new Date(options.before).toISOString()}`;
-    let url: string | undefined = `https://graph.microsoft.com/v1.0/chats/${encodeURIComponent(chatId)}/messages?${query}`;
+    const url = `https://graph.microsoft.com/v1.0/chats/${encodeURIComponent(chatId)}/messages?${query}`;
+    const token = await getToken(credentials, GRAPH_SCOPE, credentials.tenantId);
+    const { stopped: _stopped, ...result } = await readMessages(token, url, {
+        limit: options.limit,
+        stopAt: options.stopAt,
+        sleep: options.sleep ?? defaultSleep,
+    });
+    return result;
+}
+
+/**
+ * Reads the replies of one channel thread through Microsoft Graph, newest first, 50 a page, then its root
+ * post when `includeRoot` is set and the replies were read to their end (no `stopAt` reached, nothing
+ * left over the limit, no page refused). The root counts toward `limit`: when it does not fit, `more` is
+ * set instead. A root that cannot be read sets `incomplete` and keeps the replies.
+ * Graph supports only `$top` on replies; they come newest first.
+ */
+export async function readThreadMessages(
+    credentials: Credentials,
+    thread: { teamGroupId: string; channelId: string; rootId: string },
+    options: { limit: number; stopAt?: string; includeRoot: boolean; sleep?: (ms: number) => Promise<void> },
+): Promise<ReadChatMessagesResult> {
+    if (!credentials.tenantId) throw new Error("reading messages from Teams needs the Tenant ID in Settings");
+    const sleep = options.sleep ?? defaultSleep;
+    const rootUrl =
+        `https://graph.microsoft.com/v1.0/teams/${encodeURIComponent(thread.teamGroupId)}` +
+        `/channels/${encodeURIComponent(thread.channelId)}/messages/${encodeURIComponent(thread.rootId)}`;
+    const token = await getToken(credentials, GRAPH_SCOPE, credentials.tenantId);
+    const { stopped, ...read } = await readMessages(token, `${rootUrl}/replies?$top=50`, { limit: options.limit, stopAt: options.stopAt, sleep });
+    if (!options.includeRoot || stopped || read.more || read.incomplete) return read;
+    if (read.messages.length >= options.limit) return { ...read, more: true };
+    await sleep(PAGE_DELAY_MS);
+    const answer = await readPage(rootUrl, token, sleep);
+    if (!answer.body) {
+        const refused = answer.status === undefined ? {} : { status: answer.status };
+        return { ...read, incomplete: true, ...refused };
+    }
+    return { ...read, messages: [...read.messages, answer.body as unknown as GraphChatMessage] };
+}
+
+/**
+ * The paging loop both readers share: follows `@odata.nextLink` from `firstUrl`, pausing `PAGE_DELAY_MS`
+ * between requests. `stopped` tells that a message older than `stopAt` ended the read.
+ */
+async function readMessages(
+    token: string,
+    firstUrl: string,
+    options: { limit: number; stopAt?: string; sleep: (ms: number) => Promise<void> },
+): Promise<ReadChatMessagesResult & { stopped: boolean }> {
+    const { sleep } = options;
+    let url: string | undefined = firstUrl;
     const stopAt = options.stopAt ? Date.parse(options.stopAt) : undefined;
     const messages: GraphChatMessage[] = [];
-    const token = await getToken(credentials, GRAPH_SCOPE, credentials.tenantId);
     let page = 0;
     while (url) {
         if (page > 0) await sleep(PAGE_DELAY_MS);
@@ -176,18 +224,18 @@ export async function readChatMessages(
         const body = answer.body;
         if (!body) {
             const refused = answer.status === undefined ? {} : { status: answer.status };
-            return { messages, more: false, incomplete: true, ...refused };
+            return { messages, more: false, incomplete: true, stopped: false, ...refused };
         }
         for (const message of body.value ?? []) {
             if (stopAt !== undefined && Date.parse(message.createdDateTime) < stopAt) {
-                return { messages, more: false, incomplete: false };
+                return { messages, more: false, incomplete: false, stopped: true };
             }
-            if (messages.length >= options.limit) return { messages, more: true, incomplete: false };
+            if (messages.length >= options.limit) return { messages, more: true, incomplete: false, stopped: false };
             messages.push(message);
         }
         url = body["@odata.nextLink"];
     }
-    return { messages, more: false, incomplete: false };
+    return { messages, more: false, incomplete: false, stopped: false };
 }
 
 export interface ConversationRef {

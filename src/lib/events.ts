@@ -45,7 +45,7 @@ export interface TurnEvent {
     reply_failed?: boolean;
     reply_error?: string;
     ms_total: number;
-    /** Time spent reading missed group chat messages from Teams before the agent was called. */
+    /** Time spent reading missed group chat or channel thread messages from Teams before the agent was called. */
     ms_gap?: number;
     ms_agent?: number;
     /** continued the saved agent chat, or opened a new one. */

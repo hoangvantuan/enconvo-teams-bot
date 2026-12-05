@@ -240,6 +240,8 @@ interface MessageOptions {
     conversation?: string;
     mention?: boolean;
     attachments?: Array<{ name: string; contentUrl: string; contentType?: string }>;
+    /** A channel message's team: the Microsoft 365 group id Teams puts in channelData. */
+    teamGroupId?: string;
 }
 
 function message(options: MessageOptions): Activity {
@@ -261,6 +263,9 @@ function message(options: MessageOptions): Activity {
         },
         entities: mention ? [{ type: "mention", mentioned: { id: BOT.id, name: BOT.name }, text: mentionText }] : [],
         attachments: options.attachments?.map((attachment) => ({ ...attachment, contentType: attachment.contentType ?? "reference" })),
+        ...(options.teamGroupId
+            ? { channelData: { team: { aadGroupId: options.teamGroupId }, channel: { id: options.conversation?.split(";")[0] } } }
+            : {}),
     };
 }
 
@@ -276,10 +281,13 @@ function at(minutes: number): string {
 const STORE_GLOBALS = ["__enconvo_teams_bot_store_v4__", "__enconvo_teams_bot_store_v3__", "__enconvo_teams_bot_store_v2__"];
 
 /**
- * Hands the real archive this test's store, and stubs Microsoft's sign-in and Graph with `page`. The
- * assertion keeps a renamed store key from writing these rows into the user's own archive.
+ * Hands the real archive this test's store, and stubs Microsoft's sign-in and Graph with `page`: given the
+ * URL asked for, it answers a page of messages, or a whole Response (a single message, a refusal). The
+ * assertion keeps a renamed store key from writing these rows into the user's own archive. Answers the
+ * URLs asked for, sign-in left out.
  */
-function useRealArchive(t: { after(fn: () => void): void }, h: Harness, page: () => unknown[]): void {
+function useRealArchive(t: { after(fn: () => void): void }, h: Harness, page: (url: string) => unknown[] | Response): string[] {
+    const urls: string[] = [];
     const globals = globalThis as Record<string, unknown>;
     const previous = STORE_GLOBALS.map((key) => [key, globals[key]] as const);
     for (const key of STORE_GLOBALS) globals[key] = h.store;
@@ -289,7 +297,9 @@ function useRealArchive(t: { after(fn: () => void): void }, h: Harness, page: ()
         if (url.includes("login.microsoftonline.com")) {
             return new Response(JSON.stringify({ access_token: "token", expires_in: 3600 }), { status: 200 });
         }
-        return new Response(JSON.stringify({ value: page() }), { status: 200 });
+        urls.push(url);
+        const answer = page(url);
+        return answer instanceof Response ? answer : new Response(JSON.stringify({ value: answer }), { status: 200 });
     }) as typeof fetch;
     t.after(() => {
         globalThis.fetch = realFetch;
@@ -300,6 +310,7 @@ function useRealArchive(t: { after(fn: () => void): void }, h: Harness, page: ()
         h.close();
     });
     assert.equal(getStore(), h.store, "the real archive reads the test store, not the user's own archive");
+    return urls;
 }
 
 const QUESTION: AgentReply = {
@@ -670,6 +681,190 @@ test("a group chat Teams already delivered in full is not reported as missing me
     const prompt = String(h.lastCall("agent/call").message);
     assert.doesNotMatch(prompt, /teams_bot\/history/, "nothing was missing, so the agent is told nothing is missing");
     assert.equal(h.store.countMessages(KEY), 57, "the 55 delivered messages, the @mention and the reply: nothing stored twice");
+});
+
+// ---- channel threads ------------------------------------------------------
+
+const CHANNEL = "19:chan@thread.tacv2";
+const ROOT_ID = "1700000000001";
+const THREAD = `${CHANNEL};messageid=${ROOT_ID}`;
+
+/** A message as Graph lists it in a channel thread. */
+function graphPost(id: string, minutes: number, sender: { id: string; name: string }, text: string) {
+    return {
+        id,
+        messageType: "message",
+        createdDateTime: at(minutes),
+        from: { user: { id: sender.id, displayName: sender.name } },
+        body: { contentType: "html", content: `<p>${text}</p>` },
+    };
+}
+
+test("an @mention in the middle of a channel thread reads the thread's earlier messages", async (t) => {
+    const h = harness({}, { realGap: true });
+    const mention = message({ id: "1700000000009", sender: AN, text: "summarize the thread", at: at(0), kind: "channel", conversation: THREAD, teamGroupId: "group-1" });
+    const urls = useRealArchive(t, h, (url) => {
+        if (url.endsWith("/replies?$top=50")) {
+            // Graph lists replies newest first, the @mention itself among them.
+            return [
+                graphPost("1700000000009", 0, AN, "summarize the thread"),
+                graphPost("1700000000005", -3, BEN, "reply two"),
+                graphPost("1700000000004", -5, BEN, "reply one"),
+            ];
+        }
+        if (url.endsWith(`/messages/${ROOT_ID}`)) return Response.json(graphPost(ROOT_ID, -10, BEN, "the root post"));
+        return new Response("{}", { status: 404 });
+    });
+
+    await h.run(mention);
+    assert.equal(urls.length, 2, "the replies and the root");
+    assert.match(urls[0], /\/teams\/group-1\/channels\//);
+    const prompt = String(h.lastCall("agent/call").message);
+    assert.match(prompt, /Ben: the root post/);
+    assert.match(prompt, /Ben: reply one/);
+    assert.match(prompt, /Ben: reply two/);
+    assert.doesNotMatch(prompt, /teams_bot\/history/, "nothing is missing");
+    assert.equal(h.store.countMessages(THREAD), 5, "root, two replies, the @mention and the answer: nothing stored twice");
+    assert.equal(h.store.getConversationInfo(THREAD)?.kind, "channel", "stored as the thread, not as a group chat");
+    assert.equal(h.store.getState(THREAD).gapFilledUntil, at(0), "the watermark moves up to the @mention");
+});
+
+test("a channel thread Teams refuses to read is still answered, with the missing-messages note", async (t) => {
+    const h = harness({}, { realGap: true });
+    useRealArchive(t, h, () => Response.json({ error: { code: "Forbidden" } }, { status: 403 }));
+    await h.run(message({ id: "1700000000009", sender: AN, text: "summarize", at: at(0), kind: "channel", conversation: THREAD, teamGroupId: "group-1" }));
+    assert.equal(h.sent.length, 1, "the turn is answered");
+    const prompt = String(h.lastCall("agent/call").message);
+    assert.match(prompt, /teams_bot\/history/);
+    assert.match(prompt, /this thread/);
+    assert.equal(h.store.countMessages(THREAD), 2, "only the @mention and the answer");
+    assert.equal(h.store.getState(THREAD).gapFilledUntil, new Date(0).toISOString(), "the next @mention reads the whole thread again");
+});
+
+test("a root post that could not be read is read on the next @mention", async (t) => {
+    const h = harness({}, { realGap: true });
+    let rootReadable = false;
+    const replies = [graphPost("1700000000005", -3, BEN, "reply two"), graphPost("1700000000004", -5, BEN, "reply one")];
+    const urls = useRealArchive(t, h, (url) => {
+        if (url.endsWith("/replies?$top=50")) {
+            const mentions = [graphPost("1700000000009", 0, AN, "summarize")];
+            if (rootReadable) mentions.unshift(graphPost("1700000000010", 5, AN, "and now?"));
+            return [...mentions, ...replies];
+        }
+        if (url.endsWith(`/messages/${ROOT_ID}`)) {
+            return rootReadable ? Response.json(graphPost(ROOT_ID, -10, BEN, "the root post")) : new Response("{}", { status: 500 });
+        }
+        return new Response("{}", { status: 404 });
+    });
+    await h.run(message({ id: "1700000000009", sender: AN, text: "summarize", at: at(0), kind: "channel", conversation: THREAD, teamGroupId: "group-1" }));
+    assert.match(String(h.lastCall("agent/call").message), /Ben: reply one/);
+    assert.equal(urls.length, 2, "the replies, then the root that failed");
+
+    rootReadable = true;
+    await h.run(message({ id: "1700000000010", sender: AN, text: "and now?", at: at(5), kind: "channel", conversation: THREAD, teamGroupId: "group-1" }));
+    assert.ok(urls.slice(2).some((url) => url.endsWith(`/messages/${ROOT_ID}`)), "the root is asked for again");
+    assert.match(String(h.lastCall("agent/call").message), /Ben: the root post/);
+    assert.equal(h.store.getState(THREAD).gapFilledUntil, at(5));
+});
+
+test("a second @mention after a complete read stops at the watermark and does not fetch the root again", async (t) => {
+    const h = harness({}, { realGap: true });
+    let second = false;
+    const urls = useRealArchive(t, h, (url) => {
+        if (url.endsWith("/replies?$top=50")) {
+            const older = [graphPost("1700000000009", 0, AN, "summarize"), graphPost("1700000000004", -5, BEN, "reply one")];
+            return second ? [graphPost("1700000000010", 5, AN, "and now?"), graphPost("1700000000007", 3, BEN, "reply after"), ...older] : older;
+        }
+        if (url.endsWith(`/messages/${ROOT_ID}`)) return Response.json(graphPost(ROOT_ID, -10, BEN, "the root post"));
+        return new Response("{}", { status: 404 });
+    });
+    await h.run(message({ id: "1700000000009", sender: AN, text: "summarize", at: at(0), kind: "channel", conversation: THREAD, teamGroupId: "group-1" }));
+    assert.equal(urls.length, 2);
+
+    second = true;
+    await h.run(message({ id: "1700000000010", sender: AN, text: "and now?", at: at(5), kind: "channel", conversation: THREAD, teamGroupId: "group-1" }));
+    assert.equal(urls.length, 3, "only the replies: the root is archived");
+    assert.match(String(h.lastCall("agent/call").message), /Ben: reply after/);
+    assert.equal(h.store.countMessages(THREAD), 7, "root, reply one, reply after, two @mentions and two answers");
+    assert.equal(h.store.getState(THREAD).gapFilledUntil, at(5));
+});
+
+test("a channel thread without the team's group id asks the Bot Connector for it", async (t) => {
+    const h = harness({}, { realGap: true });
+    const urls = useRealArchive(t, h, (url) => {
+        if (url.endsWith("/v3/teams/19%3Ateam%40thread.skype")) return Response.json({ name: "Sales", aadGroupId: "group-from-bot" });
+        if (url.endsWith("/conversations")) return Response.json({ conversations: [] });
+        if (url.endsWith(`/messages/${ROOT_ID}`)) return Response.json(graphPost(ROOT_ID, -10, BEN, "the root post"));
+        return [];
+    });
+    const mention = message({ id: "1700000000009", sender: AN, text: "summarize", at: at(0), kind: "channel", conversation: THREAD });
+    mention.channelData = { team: { id: "19:team@thread.skype" }, channel: { id: CHANNEL } };
+    await h.run(mention);
+    assert.ok(
+        urls.some((url) => url.includes("/teams/group-from-bot/channels/") && url.endsWith("/replies?$top=50")),
+        `the replies are read with the group id the Bot Connector gave, got ${JSON.stringify(urls)}`,
+    );
+    assert.match(String(h.lastCall("agent/call").message), /Ben: the root post/);
+});
+
+test("a channel thread read the limit cut short says so once and still moves the watermark up", async (t) => {
+    const h = harness({ fetch_messages: 2 }, { realGap: true });
+    const urls = useRealArchive(t, h, (url) => {
+        if (url.endsWith("/replies?$top=50")) {
+            return [
+                graphPost("1700000000009", 0, AN, "summarize"),
+                graphPost("1700000000006", -2, BEN, "reply three"),
+                graphPost("1700000000005", -3, BEN, "reply two"),
+                graphPost("1700000000004", -5, BEN, "reply one"),
+            ];
+        }
+        return new Response("{}", { status: 404 });
+    });
+    await h.run(message({ id: "1700000000009", sender: AN, text: "summarize", at: at(0), kind: "channel", conversation: THREAD, teamGroupId: "group-1" }));
+    assert.equal(urls.length, 1, "the root is not fetched when the limit is reached");
+    const prompt = String(h.lastCall("agent/call").message);
+    assert.match(prompt, /Ben: reply three/);
+    assert.doesNotMatch(prompt, /reply one/, "replies over the limit are not read");
+    assert.match(prompt, /some older messages of this thread were not read/);
+    assert.equal(h.store.getState(THREAD).gapFilledUntil, at(0), "no background read finishes a channel, so the watermark moves up");
+});
+
+test("an @mention that is the thread's root post reads nothing from Teams", async (t) => {
+    const h = harness({}, { realGap: true });
+    const urls = useRealArchive(t, h, () => []);
+    await h.run(message({ id: ROOT_ID, sender: AN, text: "new question", at: at(0), kind: "channel", conversation: THREAD, teamGroupId: "group-1" }));
+    assert.equal(urls.length, 0);
+    assert.equal(h.sent.length, 1);
+});
+
+test("a channel thread whose team group id is unknown is answered with a note that the read failed", async (t) => {
+    const h = harness({}, { realGap: true });
+    // The Bot Connector's team lookup answers without an aadGroupId.
+    useRealArchive(t, h, () => []);
+    await h.run(message({ id: "1700000000009", sender: AN, text: "summarize", at: at(0), kind: "channel", conversation: THREAD }));
+    assert.equal(h.sent.length, 1);
+    const prompt = String(h.lastCall("agent/call").message);
+    assert.match(prompt, /failed/);
+    assert.match(prompt, /teams_bot\/history/);
+});
+
+test("the auto-fetch switch covers channel threads too", async (t) => {
+    const off = harness({ auto_fetch_group_context: false });
+    t.after(() => off.close());
+    await off.run(message({ id: "1700000000009", sender: AN, text: "summarize", at: at(0), kind: "channel", conversation: THREAD }));
+    assert.equal(off.gaps.length, 0);
+    assert.equal(off.sent.length, 1);
+
+    const noTenant = harness({ tenant_id: "" });
+    t.after(() => noTenant.close());
+    await noTenant.run(message({ id: "1700000000009", sender: AN, text: "summarize", at: at(0), kind: "channel", conversation: THREAD }));
+    assert.equal(noTenant.gaps.length, 0, "without a Tenant ID a channel thread is not read either");
+    assert.equal(noTenant.sent.length, 1);
+
+    const on = harness();
+    t.after(() => on.close());
+    await on.run(message({ id: "1700000000009", sender: AN, text: "summarize", at: at(0), kind: "channel", conversation: THREAD }));
+    assert.equal(on.gaps.length, 1, "an @mention in a channel thread reads from Teams when the switch is on");
 });
 
 test("a 1:1 chat that went idle comes back with a recap too", async (t) => {

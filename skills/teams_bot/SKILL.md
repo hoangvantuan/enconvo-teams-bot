@@ -14,7 +14,9 @@ Teams sends every message of that chat, mentioned or not. Where it was not, Team
 @mention the bot, and Microsoft Graph refuses to list the chat's messages as well; install the app again in that
 chat to get them. Messages Teams could not hand over (sent while the bot was off, the machine asleep, the tunnel
 down, or before the bot was added) are read back through Microsoft Graph: each time the bot is @mentioned, and in
-the background while it runs. A message deleted in Teams loses its text and files here too.
+the background while it runs (group chats only). In a channel thread, an @mention reads that thread's earlier
+replies and root post, including messages from other bots and Workflows. A message deleted in Teams loses its
+text and files here too.
 
 ## Routes
 
