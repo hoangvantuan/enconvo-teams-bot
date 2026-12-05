@@ -6,7 +6,7 @@ Each Teams conversation is tied to **one agent chat in Enconvo**. Every message 
 
 | Kind of chat | One agent chat per | Messages the bot receives | What the agent sees |
 |---|---|---|---|
-| 1:1 chat with the bot | Person | Every message | Exactly what the person wrote |
+| 1:1 chat with the bot | Person | Every message | Exactly what the person wrote, plus the text of attached cards, code snippets and forwarded messages |
 | Group chat | The whole group chat (Teams group chats have no threads) | Every message, once the app is reinstalled in that group and the owner consents to the RSC permissions; until then only messages that @mention the bot | `Sender name: text`, plus the earlier messages without an @mention as context |
 | Channel | A thread: the root post and its replies | Only messages that @mention the bot. With RSC, every message in the channel | As in group chats, with each thread kept apart |
 
@@ -205,6 +205,11 @@ Agents can also search only the current conversation: the `teams_bot/history` ro
 - **Group chats:** messages written by other bots or agents are not delivered by Teams (per Microsoft's documentation); messages sent while the computer was off or asleep or the tunnel was down are filled in only on the next @mention or by the background loop, and not at all if the group has not granted RSC.
 - **Channels:** no backfill. Messages are lost in three cases: (a) messages from before the bot was installed or before RSC was granted; (b) messages sent while the computer running the bot was off or asleep, or the tunnel was down; (c) threads longer than 8,000 characters: the older part does not reach the agent in that turn and can only be found in the archive.
 - When @mentioned in a channel thread, the bot reads the earlier content **from the local archive**, not from Teams.
-- **Files:** images pasted into a message are downloaded and given to the agent (up to 50 MB each); other files have only a name and link, and the agent reads the link with its own tools. Cards (Adaptive Cards) are not read.
+- **Files:** images pasted into a message are downloaded and given to the agent (up to 50 MB each); other files have only a name and link, and the agent reads the link with its own tools. Adaptive Cards are read as text, below.
+- **Adaptive Cards, code snippets and forwarded messages:** their text is added to the message as plain lines, so it is searchable and reaches the agent; the original JSON stays in the archive. Cards from other bots and Workflows arrive only through the group chat backfill (Teams does not deliver them to the bot), so in channels they are not seen.
+  - Adaptive Card: `[Card: …]` with its text blocks, rich text, facts (`title: value`) and button titles, including those inside containers, columns and show-card cards.
+  - Code snippet: `[Code snippet: <name> (<language>)]`. The code itself is not read: it sits behind a link that needs a Teams sign-in. Code blocks typed into the message itself are part of its text and are read.
+  - Forwarded message: `[Forwarded from <sender>: <text>]`, or `[Forwarded message: <text>]` when Teams gives no sender name.
+  - Not read: other card types (hero, thumbnail, Office 365 connector cards); Loop components and quoted messages (`messageReference`), whose format Microsoft does not document.
 - The bot answers only with text (Markdown); it sends no files or cards.
 - Messages edited or deleted in Teams are not updated in the agent chat.

@@ -552,6 +552,97 @@ test("a new group chat reads the messages it missed before the @mention, with th
     assert.equal(h.store.getState(KEY).gapFilledUntil, at(0), "the read reached the @mention itself");
 });
 
+test("a Workflows card, a code snippet and a forwarded message read from Teams are archived, searchable and given to the agent", async (t) => {
+    const h = harness({}, { realGap: true });
+    const card = {
+        type: "AdaptiveCard",
+        version: "1.4",
+        body: [
+            { type: "TextBlock", text: "Invoice INV-2041 needs approval", weight: "Bolder", wrap: true },
+            { type: "FactSet", facts: [{ title: "Vendor", value: "Contoso Ltd" }, { title: "Amount", value: "$12,400" }] },
+        ],
+        actions: [{ type: "Action.OpenUrl", title: "Open in Approvals", url: "https://make.powerautomate.com/approvals" }],
+    };
+    useRealArchive(t, h, () => [
+        {
+            id: "fwd-1",
+            messageType: "message",
+            createdDateTime: at(-1),
+            from: { user: { id: BEN.id, displayName: BEN.name } },
+            body: { contentType: "html", content: '<attachment id="1727881360458"></attachment>' },
+            attachments: [
+                {
+                    id: "1727881360458",
+                    contentType: "forwardedMessageReference",
+                    contentUrl: null,
+                    content: JSON.stringify({ originalMessageContent: "<p>Freeze starts Monday</p>", originalMessageSender: { user: { id: "u-9", displayName: "Hoa Tran" } } }),
+                },
+            ],
+        },
+        {
+            id: "snip-1",
+            messageType: "message",
+            createdDateTime: at(-2),
+            from: { user: { id: BEN.id, displayName: BEN.name } },
+            body: { contentType: "html", content: '<attachment id="a1b2"></attachment>' },
+            attachments: [
+                {
+                    id: "a1b2",
+                    contentType: "application/vnd.microsoft.card.codesnippet",
+                    contentUrl: null,
+                    content: JSON.stringify({ name: "rotate-keys.sh", language: "Bash", codeSnippetUrl: "https://us-api.asm.skype.com/v1/objects/0-x/views/original" }),
+                },
+            ],
+        },
+        {
+            id: "card-1",
+            messageType: "message",
+            createdDateTime: at(-3),
+            from: { user: null, application: { id: "wf-app", displayName: "Workflows" } },
+            body: { contentType: "html", content: '<attachment id="9f2c"></attachment>' },
+            attachments: [{ id: "9f2c", contentType: "application/vnd.microsoft.card.adaptive", contentUrl: null, content: JSON.stringify(card) }],
+        },
+    ]);
+
+    await h.run(message({ id: "m1", sender: AN, text: "who approves the invoice?", at: at(0) }));
+    const stored = h.store.latest({ conversation: KEY }, 20);
+    const byActivity = (id: string) => stored.find((m) => m.activityId === id)?.text ?? "";
+    assert.match(byActivity("card-1"), /^\[Card: Invoice INV-2041 needs approval\nVendor: Contoso Ltd\nAmount: \$12,400\nOpen in Approvals\]$/);
+    assert.equal(byActivity("snip-1"), "[Code snippet: rotate-keys.sh (Bash)]");
+    assert.equal(byActivity("fwd-1"), "[Forwarded from Hoa Tran: Freeze starts Monday]");
+
+    const cardId = stored.find((m) => m.activityId === "card-1")!.id;
+    assert.ok(h.store.keywordSearch("contoso", { conversation: KEY }, 10)[0].includes(cardId), "the card is found by a word on it");
+    assert.equal(h.store.getMessages([cardId])[0].files?.length ?? 0, 0, "a card is text, not a file");
+
+    const prompt = String(h.lastCall("agent/call").message);
+    assert.match(prompt, /Workflows: \[Card: Invoice INV-2041 needs approval/);
+    assert.match(prompt, /Vendor: Contoso Ltd/);
+    assert.match(prompt, /Ben: \[Code snippet: rotate-keys\.sh \(Bash\)\]/);
+    assert.match(prompt, /Ben: \[Forwarded from Hoa Tran: Freeze starts Monday\]/);
+});
+
+test("a message Teams delivers with a forwarded message and a code snippet is archived, searchable and given to the agent", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    const incoming = message({ id: "p1", sender: AN, text: "what does this mean?", at: at(0), kind: "personal", mention: false });
+    incoming.attachments = [
+        {
+            contentType: "forwardedMessageReference",
+            content: { originalMessageContent: "<p>Budget review moved to Friday</p>", originalMessageSender: { user: { displayName: "Hoa Tran" } } },
+        },
+        { contentType: "application/vnd.microsoft.card.codesnippet", content: { name: "budget.sql", language: "SQL" } },
+    ];
+    await h.run(incoming);
+
+    const stored = h.store.latest({ conversation: "a:1on1" }, 5).find((m) => m.activityId === "p1")!;
+    assert.equal(stored.text, "what does this mean?\n[Forwarded from Hoa Tran: Budget review moved to Friday]\n[Code snippet: budget.sql (SQL)]");
+    assert.ok(h.store.keywordSearch("budget friday", { conversation: "a:1on1" }, 10)[0].includes(stored.id), "found by words of the forwarded message");
+    const prompt = String(h.lastCall("agent/call").message);
+    assert.match(prompt, /\[Forwarded from Hoa Tran: Budget review moved to Friday\]/);
+    assert.match(prompt, /\[Code snippet: budget\.sql \(SQL\)\]/);
+});
+
 test("a group chat Teams already delivered in full is not reported as missing messages", async (t) => {
     const h = harness({}, { realGap: true });
     // Teams delivered these while the bot was running, so every one of them is already archived.
