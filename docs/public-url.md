@@ -1,18 +1,18 @@
-# Địa chỉ công khai (Public URL)
+# Public address (Public URL)
 
-Teams gửi mọi tin nhắn tới **messaging endpoint** đặt trên Azure Bot, ví dụ `https://bot.example.com/api/messages`. Microsoft đòi hỏi địa chỉ này phải là HTTPS và truy cập được từ internet.
+Teams sends every message to the **messaging endpoint** set on the Azure Bot, e.g. `https://bot.example.com/api/messages`. Microsoft requires this address to be HTTPS and reachable from the internet.
 
-Plugin **không cố định địa chỉ nào trong mã**:
+The plugin **hard-codes no address**:
 
-- Plugin chỉ lắng nghe trên máy, ở **Listen address:Port** (mặc định `127.0.0.1:3978`).
-- Bạn chọn cách đưa cổng đó ra internet, rồi điền địa chỉ vào ô **Public URL**.
-- Lệnh **Start Teams Bot** in ra messaging endpoint cần đặt trên Azure Bot. Lệnh cũng gọi `GET <Public URL>/healthz` và so mã phiên chạy, để biết địa chỉ có tới **đúng bot đang chạy** không. Nếu địa chỉ dẫn tới một bot khác (tiến trình cũ hoặc máy khác), lệnh báo lỗi.
+- The plugin only listens on this computer, at **Listen address:Port** (default `127.0.0.1:3978`).
+- You choose how to expose that port to the internet and enter the address in **Public URL**.
+- **Start Teams Bot** prints the messaging endpoint to set on the Azure Bot. It also calls `GET <Public URL>/healthz` and compares the instance ID, to tell whether the address reaches **the bot that is running**. If the address leads to another bot (an old process or another computer), the command reports an error.
 
-Có 3 cách thường dùng. Chọn một:
+There are three common ways. Pick one:
 
-## Cách 1: Cloudflare Tunnel (khuyên dùng)
+## Option 1: Cloudflare Tunnel (recommended)
 
-Không cần mở cổng trên router, và có sẵn HTTPS.
+No port to open on the router, and HTTPS comes built in.
 
 ```sh
 cloudflared tunnel login
@@ -21,32 +21,32 @@ cloudflared tunnel route dns enconvo-teams-bot bot.example.com
 cloudflared tunnel run --url http://127.0.0.1:3978 enconvo-teams-bot
 ```
 
-Nếu tunnel được quản lý trên trang Cloudflare (Zero Trust → Networks → Tunnels), thêm một **Public hostname** trỏ tới service `http://localhost:3978`.
+If the tunnel is managed on the Cloudflare dashboard (Zero Trust → Networks → Tunnels), add a **Public hostname** pointing to the service `http://localhost:3978`.
 
 Public URL: `https://bot.example.com`
 
-## Cách 2: Reverse proxy có sẵn (Nginx, Caddy, Nginx Proxy Manager…)
+## Option 2: An existing reverse proxy (Nginx, Caddy, Nginx Proxy Manager…)
 
-Trỏ một tên miền HTTPS tới `http://<máy chạy Enconvo>:3978`. Nếu proxy nằm trên máy khác, đặt **Listen address** thành địa chỉ mạng nội bộ của máy chạy Enconvo, hoặc `0.0.0.0` (mọi mạng của máy). Chỉ làm vậy khi mạng đó đáng tin. Plugin vẫn kiểm tra chữ ký Microsoft trên mọi yêu cầu.
+Point an HTTPS domain at `http://<computer running Enconvo>:3978`. If the proxy runs on another computer, set **Listen address** to the LAN address of the computer running Enconvo, or `0.0.0.0` (every network of the computer). Do this only on a network you trust. The plugin still verifies Microsoft's signature on every request.
 
-## Cách 3: SSH ngược tới một máy chủ có sẵn địa chỉ
+## Option 3: Reverse SSH to a server that already has an address
 
-Dùng khi máy chạy Enconvo (ví dụ một chiếc Mac) không nhận được kết nối từ ngoài vào, nhưng SSH được tới một máy chủ đã có địa chỉ công khai. Trên máy chủ đó, địa chỉ công khai trỏ tới `localhost:3978`.
+Use this when the computer running Enconvo (a Mac, say) cannot accept incoming connections but can SSH to a server that already has a public address. On that server, the public address points to `localhost:3978`.
 
-1. Kiểm tra `ssh <host>` chạy được mà không phải nhập mật khẩu: dùng khóa SSH khai báo trong `~/.ssh/config`.
-2. Trong Settings, điền **Reverse SSH host** = `<host>` và **Server port** = cổng trên máy chủ (mặc định `3978`).
-3. Chạy **Start Teams Bot**. Plugin tự giữ lệnh `ssh -N -R localhost:<Server port>:127.0.0.1:<Port> <host>`. Khi đường SSH bị rớt, plugin tự nối lại, chờ từ 5 tới 60 giây giữa các lần thử.
+1. Check that `ssh <host>` works without a password prompt: use an SSH key set up in `~/.ssh/config`.
+2. In Settings, set **Reverse SSH host** = `<host>` and **Server port** = the port on the server (default `3978`).
+3. Run **Start Teams Bot**. The plugin keeps `ssh -N -R localhost:<Server port>:127.0.0.1:<Port> <host>` running. When the SSH connection drops, the plugin reconnects, waiting 5 to 60 seconds between attempts.
 
-Trạng thái đường SSH nằm trong trường `tunnel` của route `teams_bot/status`.
+The tunnel's state is in the `tunnel` field of the `teams_bot/status` route.
 
-## Nhiều máy hoặc đổi máy
+## Several computers, or moving to another one
 
-- **Mỗi Azure Bot chỉ có một messaging endpoint.** Vì vậy cùng một bot chỉ chạy được trên một máy tại một thời điểm.
-- **Đổi máy:**
-  1. Cài plugin trên máy mới và điền Settings.
-  2. Đưa cổng của máy mới ra internet.
-  3. Đặt Public URL mới, chạy **Start Teams Bot**, rồi sửa messaging endpoint trên Azure Bot theo địa chỉ lệnh in ra.
-  4. Chạy **Stop Teams Bot** trên máy cũ.
+- **Each Azure Bot has only one messaging endpoint.** So one bot can run on only one computer at a time.
+- **Moving to another computer:**
+  1. Install the plugin on the new computer and fill in Settings.
+  2. Expose the new computer's port to the internet.
+  3. Set the new Public URL, run **Start Teams Bot**, and update the messaging endpoint on the Azure Bot to the address it prints.
+  4. Run **Stop Teams Bot** on the old computer.
 
-  Nếu giữ nguyên tên miền và chỉ đổi đích của tunnel hoặc proxy sang máy mới, thì không cần sửa Azure.
-- **Chạy song song hai máy** (ví dụ một bot cá nhân và một bot của nhóm): tạo hai Azure Bot. Mỗi bot có App ID, Public URL và gói ứng dụng Teams riêng. Trong Teams sẽ thấy hai bot khác nhau.
+  If you keep the same domain and only point the tunnel or proxy at the new computer, Azure needs no change.
+- **Two computers side by side** (e.g. a personal bot and a team bot): create two Azure Bots. Each has its own App ID, Public URL and Teams app package. Teams shows two different bots.

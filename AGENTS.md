@@ -3,7 +3,7 @@
 
 ## enconvo-teams-bot
 
-Enconvo plugin `teams_bot`: forwards Microsoft Teams messages (1:1, group chats, channel threads) to Enconvo agents and archives them in SQLite. TypeScript, Node, npm, `@enconvo/api`. Developer docs live in `docs/development.md` (Vietnamese); behaviour of conversations and the archive in `docs/conversations.md`.
+Enconvo plugin `teams_bot`: forwards Microsoft Teams messages (1:1, group chats, channel threads) to Enconvo agents and archives them in SQLite. TypeScript, Node, npm, `@enconvo/api`. Developer docs live in `docs/development.md`; behaviour of conversations and the archive in `docs/conversations.md`.
 
 ## Policy
 
@@ -13,7 +13,7 @@ Enconvo plugin `teams_bot`: forwards Microsoft Teams messages (1:1, group chats,
 ## Where things are
 
 - Local API routes: `src/api/<name>.ts` → route `teams_bot/<name>`; Teams message handling: `src/lib/server.ts`.
-- Test seams (`setTransport`, `setDeps`, `setStoreProvider`, `setAgentRouteCaller`, `setEventsFile`): `docs/development.md` § "Kiểm thử trọn luồng".
+- Test seams (`setTransport`, `setDeps`, `setStoreProvider`, `setAgentRouteCaller`, `setEventsFile`): `docs/development.md` § "End-to-end testing without Teams".
 - Agent-facing usage of the archive: `skills/teams_bot/SKILL.md`; update it when a route's parameters or results change.
 
 ## Running and verifying
@@ -27,7 +27,7 @@ Enconvo plugin `teams_bot`: forwards Microsoft Teams messages (1:1, group chats,
 - Load SQLite with `process.getBuiltinModule("node:sqlite")`, never `import` it — Enconvo's bundler rewrites `node:sqlite` to `sqlite`, which does not exist.
 - Keep long-lived state (listener, store, tunnel) on `globalThis` under a namespaced key; each route is bundled and run separately.
 - Releasing: bump `version` in `package.json` and `skills/teams_bot/SKILL.md` together, and add a `## <version> — <date>` section to `CHANGELOG.md` (CI uses it as release notes).
-- Write `README.md`, `docs/` and `CHANGELOG.md` in Vietnamese; code, comments, `SKILL.md` and commit messages in English.
+- Write everything in English: `README.md`, `docs/`, `CHANGELOG.md`, the bot's replies in Teams, code, comments, `SKILL.md` and commit messages. Vietnamese text belongs only in test data for accent-insensitive search (`test/store.test.ts`).
 
 ## Known pitfalls
 

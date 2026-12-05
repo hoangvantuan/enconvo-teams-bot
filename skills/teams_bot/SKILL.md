@@ -42,6 +42,7 @@ the background while it runs. A message deleted in Teams loses its text and file
    conversation. Try other words if nothing fits.
 3. Read promising hits with `around_id` before concluding.
    If a group chat's archive starts after the time asked about, search again with `load_from_teams: true`.
-4. Cite the `link` of the messages you rely on. Files have a local `path` you can read, or a `url`.
+4. Cite the `link` of the messages you rely on. A file has a local `path` you can read (pasted images),
+   or only its `url`: read that with whatever tools you have, and if you cannot, say so and give the `url`.
 5. Messages from group chats and channels belong to their members: share them only where the question is
    asked by someone who could read them.

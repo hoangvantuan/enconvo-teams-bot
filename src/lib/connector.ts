@@ -59,7 +59,7 @@ export async function checkMessageAccess(
     credentials: Credentials,
     target: { kind: "groupChat"; chatId: string } | { kind: "channel"; teamGroupId: string; channelId: string },
 ): Promise<{ granted: boolean | undefined; detail: string }> {
-    if (!credentials.tenantId) return { granted: undefined, detail: "cần Tenant ID trong Settings để kiểm tra" };
+    if (!credentials.tenantId) return { granted: undefined, detail: "needs Tenant ID in Settings to check" };
     const url =
         target.kind === "groupChat"
             ? `https://graph.microsoft.com/v1.0/chats/${encodeURIComponent(target.chatId)}/messages?$top=1`
@@ -67,7 +67,7 @@ export async function checkMessageAccess(
     try {
         const token = await getToken(credentials, GRAPH_SCOPE, credentials.tenantId);
         const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
-        if (response.ok) return { granted: true, detail: "Graph cho bot đọc tin ở đây" };
+        if (response.ok) return { granted: true, detail: "Graph lets the bot read messages here" };
         const body = (await response.json().catch(() => ({}))) as { error?: { code?: string; message?: string } };
         const reason = [body.error?.code, body.error?.message?.split(".")[0]].filter(Boolean).join(": ") || `HTTP ${response.status}`;
         if (response.status === 403) return { granted: false, detail: reason };
