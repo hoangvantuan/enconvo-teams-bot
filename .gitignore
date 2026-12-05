@@ -4,3 +4,6 @@ node_modules/
 .env.*
 *.enconvo
 *.zip
+
+# Internal planning output (backlog, research); kept local
+_bmad-output/

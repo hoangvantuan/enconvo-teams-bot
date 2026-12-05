@@ -118,10 +118,10 @@ export async function listAgents(allowed: string[]): Promise<AgentOption[]> {
 }
 
 function formatQuestion(question: AgentQuestion): { text: string; options: string[] } {
-    const prompt = question.text || question.question || question.title || "Agent đang hỏi bạn một câu.";
+    const prompt = question.text || question.question || question.title || "The agent has a question for you.";
     const options = (question.options ?? []).map((o) => o.value || o.label || o.title || "").filter(Boolean);
     const labels = (question.options ?? []).map((o, i) => `${i + 1}. ${o.label || o.title || o.value}`);
-    const text = labels.length ? `❓ ${prompt}\n\n${labels.join("\n")}\n\nTrả lời bằng số thứ tự hoặc bằng lời.` : `❓ ${prompt}`;
+    const text = labels.length ? `❓ ${prompt}\n\n${labels.join("\n")}\n\nAnswer with the option number or in your own words.` : `❓ ${prompt}`;
     return { text, options };
 }
 
@@ -353,13 +353,13 @@ export async function runTurn(input: TurnInput, retried = false): Promise<string
         reply = [result.answer, text].filter(Boolean).join("\n\n");
     } else if (result.status === "failed" || result.status === "stopped") {
         outcome = result.status;
-        reply = `⚠️ Agent ${result.status === "failed" ? "gặp lỗi" : "đã dừng"}: ${result.error || result.note || "không rõ lý do"}`;
+        reply = `⚠️ The agent ${result.status === "failed" ? "failed" : "stopped"}: ${result.error || result.note || "no reason given"}`;
     } else if (result.status === "running" || result.status === "queued") {
         outcome = "timeout";
-        reply = "⏳ Agent vẫn đang làm sau 30 phút. Mở chat trong Enconvo để xem tiếp.";
+        reply = "⏳ The agent is still working after 30 minutes. Open the chat in Enconvo to follow it.";
     } else {
         outcome = result.answer?.trim() ? "answered" : "empty";
-        reply = result.answer?.trim() || "(Agent không trả lời gì.)";
+        reply = result.answer?.trim() || "(The agent gave no answer.)";
     }
     try {
         input.report?.({

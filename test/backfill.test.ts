@@ -17,7 +17,7 @@ function tempStore(): Store {
 }
 
 function groupChat(key: string): ConversationInfo {
-    return { key, kind: "groupChat", name: `Nhóm ${key}`, chatId: key };
+    return { key, kind: "groupChat", name: `Group ${key}`, chatId: key };
 }
 
 /** One message as Microsoft Graph returns it, `n` minutes after 2026-12-01T00:00:00Z. */
@@ -27,7 +27,7 @@ function sample(n: number, options: { mention?: boolean } = {}): GraphChatMessag
         id: `m${n}`,
         messageType: "message",
         createdDateTime: at,
-        from: { user: { id: "u1", displayName: "Thoan" } },
+        from: { user: { id: "u1", displayName: "Dana" } },
         body: { contentType: "html", content: `<p>tin ${n}${options.mention ? '<at id="0">Bot</at>' : ""}</p>` },
         mentions: options.mention ? [{ mentionText: "Bot", mentioned: { user: { id: APP_ID, displayName: "Bot" } } }] : [],
     };
@@ -189,7 +189,7 @@ test("at startup every group chat is backfilled, and only group chats are read f
     const channelKey = "19:chan@thread.tacv2;messageid=1700000000001";
     store.saveConversationInfo(groupChat(GROUP));
     store.saveConversationInfo(groupChat(other));
-    store.saveConversationInfo({ key: personal, kind: "personal", name: "1-1 · Thoan", chatId: personal });
+    store.saveConversationInfo({ key: personal, kind: "personal", name: "1:1 · Dana", chatId: personal });
     store.saveConversationInfo({ key: channelKey, kind: "channel", name: "SOLUTION / general", chatId: "19:chan@thread.tacv2", teamGroupId: "team" });
     const graph = fakeGraph(
         new Map([
@@ -255,8 +255,8 @@ test("messages read while the bot was off reach the next turn as context", async
         const mention = store.addMessage({
             conversation: groupChat(GROUP),
             activityId: "m9",
-            senderName: "Thoan",
-            text: "@bot tóm tắt giúp",
+            senderName: "Dana",
+            text: "@bot summarize please",
             mentionsBot: true,
             createdAt: isoTime(sample(9).createdDateTime),
         });
@@ -342,8 +342,8 @@ test("a chat whose reads keep failing is left alone for a while, so the others g
     store.addMessage({
         conversation: groupChat(bad),
         activityId: "b9",
-        senderName: "Thoan",
-        text: "tin cũ",
+        senderName: "Dana",
+        text: "old message",
         createdAt: isoTime(sample(100).createdDateTime),
     });
     store.updateState(bad, (state) => ({ ...state, gapResumeBefore: isoTime(sample(99).createdDateTime), gapFilledUntil: GAP_START }), "groupChat");
@@ -395,8 +395,8 @@ test("an @mention that arrives while a gap read waits for Graph is not counted a
         store.addMessage({
             conversation: groupChat(key),
             activityId: "live",
-            senderName: "Thoan",
-            text: "@bot trả lời giúp",
+            senderName: "Dana",
+            text: "@bot answer please",
             mentionsBot: true,
             createdAt: isoTime(sample(50).createdDateTime),
         });

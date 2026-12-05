@@ -1,87 +1,87 @@
-# Tạo Azure Bot và cài bot vào Teams
+# Create the Azure Bot and install it in Teams
 
-Cần làm một lần cho mỗi bot. Mất khoảng 15–20 phút nếu tài khoản có quyền tạo tài nguyên Azure. Nếu công ty chặn tải ứng dụng tự làm (custom app) lên Teams, cần thêm thời gian chờ quản trị viên duyệt.
+Do this once per bot. It takes about 15–20 minutes if your account may create Azure resources. If your company blocks uploading custom apps to Teams, add the time an admin needs to approve it.
 
-> Đã có bot (ví dụ bot đang dùng với Hermes Agent)? Dùng lại App ID, App Secret và Tenant ID của bot đó, rồi bỏ qua tới [bước 4](#4-đặt-messaging-endpoint).
+> Already have a bot (for example one used with Hermes Agent)? Reuse its App ID, App Secret and Tenant ID and skip to [step 4](#4-set-the-messaging-endpoint).
 
-## 1. Đăng ký ứng dụng trong Microsoft Entra ID
+## 1. Register an app in Microsoft Entra ID
 
-1. Mở [Azure Portal](https://portal.azure.com), vào **Microsoft Entra ID → App registrations → New registration**.
-2. Đặt tên, ví dụ `enconvo-teams-bot`. Ở **Supported account types**, chọn **Single tenant** (chỉ tổ chức của bạn).
-3. Bấm **Register**. Ghi lại:
-   - **Application (client) ID**: đây là **App ID**.
-   - **Directory (tenant) ID**: đây là **Tenant ID**.
-4. Vào **Certificates & secrets → New client secret**, chọn thời hạn, rồi bấm **Add**. Chép ngay cột **Value**: đây là **App Secret**, và nó chỉ hiện một lần.
+1. Open the [Azure Portal](https://portal.azure.com) and go to **Microsoft Entra ID → App registrations → New registration**.
+2. Give it a name, e.g. `enconvo-teams-bot`. Under **Supported account types**, choose **Single tenant** (your organization only).
+3. Click **Register**. Write down:
+   - **Application (client) ID**: this is the **App ID**.
+   - **Directory (tenant) ID**: this is the **Tenant ID**.
+4. Go to **Certificates & secrets → New client secret**, choose an expiry and click **Add**. Copy the **Value** column right away: this is the **App Secret**, and it is shown only once.
 
-> Ghi nhớ ngày hết hạn của secret. Khi secret hết hạn, bot ngừng gửi được câu trả lời. Lúc đó lệnh **Start Teams Bot** sẽ báo lỗi đăng nhập Microsoft.
+> Note the secret's expiry date. When the secret expires, the bot can no longer send answers, and **Start Teams Bot** reports a Microsoft sign-in error.
 
-## 2. Tạo Azure Bot
+## 2. Create the Azure Bot
 
-1. Trong Azure Portal, chọn **Create a resource**, tìm **Azure Bot**, rồi bấm **Create**.
-2. Điền **Bot handle** (tên duy nhất), chọn Subscription và Resource group. Ở **Pricing tier**, chọn **F0 (Free)**. Gói miễn phí đủ dùng cho tin nhắn Teams.
-3. Ở **Type of App**, chọn **Single Tenant**. Ở **Creation type**, chọn **Use existing app registration**, rồi điền App ID và Tenant ID từ bước 1.
-4. Bấm **Review + create → Create**.
+1. In the Azure Portal, choose **Create a resource**, search for **Azure Bot** and click **Create**.
+2. Fill in the **Bot handle** (a unique name) and pick a Subscription and Resource group. Under **Pricing tier**, choose **F0 (Free)**; the free tier is enough for Teams messages.
+3. Under **Type of App**, choose **Single Tenant**. Under **Creation type**, choose **Use existing app registration** and fill in the App ID and Tenant ID from step 1.
+4. Click **Review + create → Create**.
 
-## 3. Bật kênh Microsoft Teams
+## 3. Turn on the Microsoft Teams channel
 
-Mở Azure Bot vừa tạo. Vào **Channels → Microsoft Teams**, đồng ý điều khoản, rồi bấm **Apply**.
+Open the new Azure Bot. Go to **Channels → Microsoft Teams**, accept the terms and click **Apply**.
 
-## 4. Đặt Messaging endpoint
+## 4. Set the messaging endpoint
 
-1. Chuẩn bị một địa chỉ HTTPS công khai tới bot ([public-url.md](public-url.md)).
-2. Trong Azure Bot, vào **Configuration → Messaging endpoint**, điền:
+1. Prepare a public HTTPS address that reaches the bot ([public-url.md](public-url.md)).
+2. In the Azure Bot, go to **Configuration → Messaging endpoint** and enter:
 
    ```
-   https://<địa chỉ công khai>/api/messages
+   https://<public address>/api/messages
    ```
 
-3. Bấm **Apply**.
+3. Click **Apply**.
 
-Sau khi điền **Public URL** trong Settings của plugin, lệnh **Start Teams Bot** in ra đúng địa chỉ này. Lệnh cũng cho biết địa chỉ đó có tới đúng bot đang chạy không.
+Once **Public URL** is filled in the plugin's Settings, **Start Teams Bot** prints this exact address and tells you whether it reaches the bot that is running.
 
-## 5. Cài bot vào Teams
+## 5. Install the bot in Teams
 
-Gói ứng dụng Teams là một file zip gồm `manifest.json` và 2 icon. Gói **không chứa bí mật**: chỉ có App ID (mã công khai), tên bot, tên người phát triển và danh sách quyền. App Secret chỉ nằm trong Settings của plugin. Mỗi Azure Bot cần gói riêng, vì gói gắn với App ID; repo chỉ chứa mẫu (`teams-app/`) và lệnh tạo gói, không chứa gói của ai.
+The Teams app package is a zip file with `manifest.json` and two icons. It **contains no secrets**: only the App ID (a public identifier), the bot's name, the developer's name and the list of permissions. The App Secret lives only in the plugin's Settings. Each Azure Bot needs its own package, since the package is tied to the App ID; the repo holds only the template (`teams-app/`) and the command that builds a package, never anyone's package.
 
-1. Tạo gói từ thư mục repo:
+1. Build the package from the repo folder:
 
    ```sh
    npm install
-   npm run teams-app -- --app-id <App ID> --name "Kim" --developer "Tên công ty"
+   npm run teams-app -- --app-id <App ID> --name "Echo" --developer "Company name"
    ```
 
-   | Tham số | Ý nghĩa |
+   | Option | Meaning |
    |---|---|
-   | `--app-id` | App ID của Azure Bot (bắt buộc). Cũng là mã của ứng dụng Teams |
-   | `--name` | Tên bot hiện trong Teams |
-   | `--developer` | Tên người hoặc công ty phát triển |
-   | `--app-version` | Phiên bản gói. Mặc định là phiên bản plugin. Teams chỉ nhận cập nhật khi số này **lớn hơn** bản đang cài |
-   | `--no-rsc` | Không xin quyền RSC (xem dưới) |
+   | `--app-id` | The Azure Bot's App ID (required). Also the Teams app's ID |
+   | `--name` | The bot's name in Teams |
+   | `--developer` | The developer's or company's name |
+   | `--app-version` | Package version. Defaults to the plugin version. Teams accepts an update only when this number is **higher** than the installed one |
+   | `--no-rsc` | Do not request RSC permissions (see below) |
 
-   Lệnh tạo ra file `teams-app-Kim.zip`.
+   The command writes `teams-app-Echo.zip`.
 
-   Mặc định, gói xin hai quyền **RSC** (quyền đọc mọi tin ở nơi có bot, chỉ ở đó, không phải toàn công ty). Nhờ RSC, bot nhận và dùng được cả tin không @mention ([conversations.md](conversations.md)); quyền khai báo trong gói chỉ có hiệu lực ở nơi app được **cài lại** sau khi có quyền và chủ nhóm đồng ý:
+   By default the package requests two **RSC** permissions (resource-specific consent: permission to read every message in the places the bot is in, only there, not across the company). With RSC the bot receives and uses messages that do not @mention it too ([conversations.md](conversations.md)). A permission declared in the package takes effect only where the app is **reinstalled** after the package has it and the owner consents:
 
-   | Quyền | Cho phép đọc mọi tin trong |
+   | Permission | Lets the bot read every message in |
    |---|---|
-   | `ChannelMessage.Read.Group` | Channel của team có bot |
-   | `ChatMessage.Read.Chat` | Group chat có bot |
+   | `ChannelMessage.Read.Group` | Channels of teams the bot is in |
+   | `ChatMessage.Read.Chat` | Group chats the bot is in |
 
-   Thiếu quyền nào thì nơi đó bot chỉ nhận tin @mention nó. Có quyền trong gói mà app chưa được cài lại ở nơi đó thì cũng vậy: Teams vẫn chỉ gửi tin @mention, và đọc qua Graph bị từ chối (dòng **Đọc mọi tin: không** trong `/status`). Cài lại, hoặc gỡ bot rồi thêm lại và đồng ý quyền, thì Teams gửi mọi tin trong group chat. Đọc bù qua Microsoft Graph khi được @mention và ở nền vẫn giữ, để che tin tới lúc máy tắt, máy ngủ, tunnel đứt và tin có trước khi cài bot.
-2. Tải gói lên Teams:
-   - **Lần đầu:** **Apps → Manage your apps → Upload an app → Upload a custom app**, chọn file zip.
-   - **Cập nhật** (cùng App ID, ví dụ thêm quyền): **Apps → Manage your apps**, tìm bot, chọn **Update** và tải gói mới. Nhớ đặt `--app-version` cao hơn bản đang cài.
-   - Không thấy nút tải lên nghĩa là công ty chặn custom app. Nhờ quản trị viên tải gói lên ở **Teams Admin Center → Teams apps → Manage apps → Upload new app**. Cách này còn giúp cả công ty thấy bot trong mục **Built for your org**, không ai phải tự tải file.
-3. Thêm bot vào nơi cần dùng: mở bot để chat 1-1, hoặc thêm vào group chat hoặc team. Lúc thêm, Teams hỏi cấp quyền đọc tin (RSC): chọn đồng ý.
-   - **Đã thêm bot từ trước khi gói có quyền RSC** (hoặc trước khi gói có thêm quyền mới): nơi đó chưa cấp quyền, nên chỉ nhận tin @mention. Gỡ bot khỏi group chat hoặc team rồi thêm lại — đây cũng là bước làm Teams gửi đủ tin trong group chat.
-   - Quyền RSC còn phụ thuộc cài đặt của tổ chức; group chat và team là hai cài đặt riêng. Nếu channel đọc được mọi tin mà group chat không (hoặc ngược lại) dù gói có đủ quyền, nhờ quản trị viên bật cài đặt đồng ý RSC cho loại đó.
-4. Kiểm tra: trong group chat hoặc channel, gõ `@Bot /status`. Dòng **Đọc mọi tin: có** nghĩa là quyền RSC đã được cấp ở đó — điều kiện Microsoft nêu để Teams gửi đủ tin; kiểm lại việc gửi đủ bằng kho tin ([conversations.md](conversations.md#kiểm-một-nhóm-có-đang-nhận-đủ-tin-không)). Dòng **không** kèm lý do nghĩa là chưa: làm lại bước 3, hoặc nhờ quản trị viên. Dòng này cần **Tenant ID** trong Settings.
+   Where a permission is missing, the bot receives only messages that @mention it. The same holds where the package has the permission but the app has not been reinstalled: Teams still sends only @mentions, and reading through Graph is refused (the line **Reads every message: no** in `/status`). Reinstall, or remove the bot and add it again and consent, and Teams sends every group chat message. Backfill through Microsoft Graph on @mention and in the background stays, to cover messages sent while the computer was off or asleep, while the tunnel was down, and before the bot was installed.
+2. Upload the package to Teams:
+   - **First time:** **Apps → Manage your apps → Upload an app → Upload a custom app**, then pick the zip file.
+   - **Update** (same App ID, e.g. to add permissions): **Apps → Manage your apps**, find the bot, choose **Update** and upload the new package. Remember to set `--app-version` higher than the installed one.
+   - No upload button means your company blocks custom apps. Ask an admin to upload the package under **Teams Admin Center → Teams apps → Manage apps → Upload new app**. This also lists the bot under **Built for your org** for the whole company, so nobody has to upload the file themselves.
+3. Add the bot where you need it: open the bot for a 1:1 chat, or add it to a group chat or team. When you add it, Teams asks for consent to read messages (RSC): accept.
+   - **Bot added before the package had RSC permissions** (or before a new permission was added): that place has not granted the permission, so it receives only @mentions. Remove the bot from the group chat or team and add it again — this is also the step that makes Teams send every group chat message.
+   - RSC also depends on organization settings; group chats and teams have separate settings. If a channel reads every message but a group chat does not (or the other way round) although the package has both permissions, ask an admin to allow RSC consent for that kind.
+4. Check: in a group chat or channel, type `@Bot /status`. The line **Reads every message: yes** means the RSC permission is granted there — the condition Microsoft states for Teams to send every message; confirm the delivery itself in the archive ([conversations.md](conversations.md#check-whether-a-group-receives-every-message)). **no** with a reason means it is not: redo step 3 or ask an admin. This line needs **Tenant ID** in Settings.
 
-**Đang dùng gói từ Hermes Agent:** gói của Hermes có thể chỉ có `ChannelMessage.Read.Group`. Tạo gói mới bằng lệnh trên với cùng App ID và tải lên dạng **Update** như bước 2, rồi làm theo bước 3.
+**Using the package from Hermes Agent:** the Hermes package may have only `ChannelMessage.Read.Group`. Build a new package with the command above and the same App ID, upload it as an **Update** as in step 2, then follow step 3.
 
-## 6. Lấy mã người dùng cho Allowed users
+## 6. Find user IDs for Allowed users
 
-Có hai cách:
+Two ways:
 
-- Nhắn 1-1 cho bot. Nếu chưa được phép, bot gửi lại mã của bạn. Chép mã đó vào **Allowed users**, rồi chạy lại **Start Teams Bot**.
-- Vào **Microsoft Entra ID → Users**, chọn người dùng, rồi chép cột **Object ID**.
+- Message the bot 1:1. If you are not allowed yet, the bot sends back your ID. Copy it into **Allowed users** and run **Start Teams Bot** again.
+- Go to **Microsoft Entra ID → Users**, pick the user and copy the **Object ID**.

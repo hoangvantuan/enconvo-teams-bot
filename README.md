@@ -1,111 +1,111 @@
 # Enconvo Teams Bot
 
-Plugin [Enconvo](https://enconvo.com) cho phép chat với các agent của Enconvo ngay trong Microsoft Teams: chat 1-1, group chat và thread trong channel.
+An [Enconvo](https://enconvo.com) plugin that lets you chat with Enconvo agents inside Microsoft Teams: 1:1 chats, group chats and channel threads.
 
 ```
-Teams ──HTTPS──▶ Địa chỉ công khai (Cloudflare Tunnel, reverse proxy, SSH ngược…)
+Teams ──HTTPS──▶ Public address (Cloudflare Tunnel, reverse proxy, reverse SSH…)
                          │
                          ▼
-        Enconvo (Mac hoặc Enconvo Server trên Linux)
+        Enconvo (macOS, or Enconvo Server on Linux)
         └─ plugin teams_bot  ── POST /api/messages
-              ├─ kiểm tra chữ ký Bot Framework (JWT)
-              ├─ kiểm tra người gửi (Allowed users)
-              ├─ agent/call ──▶ agent Enconvo (Trợ lý chính, Claude Code, …)
-              └─ gửi câu trả lời về Teams (Bot Connector API)
+              ├─ verifies the Bot Framework signature (JWT)
+              ├─ checks the sender (Allowed users)
+              ├─ agent/call ──▶ Enconvo agent (main assistant, Claude Code, …)
+              └─ sends the answer back to Teams (Bot Connector API)
 ```
 
-## Tính năng
+## Features
 
-- **Một bot, nhiều agent:** đặt agent mặc định trong Settings. Mỗi cuộc trò chuyện tự chọn agent riêng bằng `/agent`. Có thể giới hạn danh sách agent được phép.
-- **Ngữ cảnh theo từng nơi chat:**
-  - Chat 1-1: một chat agent riêng cho mỗi người.
-  - Group chat: một chat chung cho cả nhóm, mỗi tin ghi kèm tên người gửi.
-  - Channel: một chat cho mỗi thread.
+- **One bot, many agents:** set a default agent in Settings. Each conversation can pick its own agent with `/agent`. You can limit which agents are allowed.
+- **Context per conversation:**
+  - 1:1 chat: one agent chat per person.
+  - Group chat: one shared chat for the whole group; each message carries the sender's name.
+  - Channel: one chat per thread.
 
-  Chi tiết ở [docs/conversations.md](docs/conversations.md).
-- **@mention trong nhóm:** mặc định bot chỉ trả lời khi được @mention. Với quyền RSC và app được cài lại trong đúng nơi đó (chủ nhóm đồng ý quyền), Teams gửi bot **mọi tin** ở cả channel lẫn group chat, nên agent nhận kèm các tin không @mention nó chưa thấy làm ngữ cảnh. Đọc bù qua Microsoft Graph (khi được @mention và ở nền) vẫn giữ làm lưới an toàn cho tin tới lúc máy tắt, máy ngủ, tunnel đứt hoặc tin có trước khi cài bot. Chi tiết và cách kiểm ở [docs/conversations.md](docs/conversations.md#kiểm-một-nhóm-có-đang-nhận-đủ-tin-không).
-- **Lưu mọi tin và tìm lại được:** mọi tin trong các chat có bot (kể cả tin không @mention, tin bot trả lời, file) được lưu vào SQLite. Agent tìm lại bằng từ khóa (có dấu hay không dấu) và theo nghĩa (embedding của Enconvo), trong chính cuộc trò chuyện đó. Tin xóa trên Teams cũng bị xóa khỏi kho. Chi tiết ở [docs/conversations.md](docs/conversations.md#kho-tin-và-tìm-kiếm).
-- **Hỏi đáp với agent:** khi agent hỏi lại, bot đưa câu hỏi vào Teams. Người dùng trả lời bằng số thứ tự hoặc bằng lời.
-- **An toàn:**
-  - Kiểm tra chữ ký Microsoft trên mọi yêu cầu, từ chối yêu cầu giả.
-  - Chỉ những người trong danh sách được phép mới dùng được bot.
-  - Chặn tin nhắn từ tenant khác.
-  - App Secret được lưu mã hóa.
-- **Địa chỉ công khai không cố định trong mã:** điền vào ô **Public URL**. Plugin tự kiểm tra địa chỉ đó có tới đúng bot đang chạy không ([docs/public-url.md](docs/public-url.md)).
-- **Tự chạy lại** khi Enconvo khởi động lại, nếu bot đang bật.
+  Details in [docs/conversations.md](docs/conversations.md).
+- **@mentions in groups:** by default the bot answers only when @mentioned. With RSC permissions and the app reinstalled in that place (the owner consenting to the permissions), Teams sends the bot **every message** in both channels and group chats, so the agent also gets the messages it has not seen as context. Backfill through Microsoft Graph (on @mention and in the background) stays as a safety net for messages sent while the computer is off or asleep, while the tunnel is down, or before the bot was installed. Details and how to check in [docs/conversations.md](docs/conversations.md#check-whether-a-group-receives-every-message).
+- **Every message archived and searchable:** every message in chats the bot is in (including messages without an @mention, the bot's answers and files) is stored in SQLite. Agents search it by keyword (with or without diacritics) and by meaning (Enconvo embeddings), within the current conversation. Messages deleted in Teams are deleted from the archive too. Details in [docs/conversations.md](docs/conversations.md#archive-and-search).
+- **Questions from agents:** when an agent asks a question, the bot posts it to Teams. People answer with the option number or in their own words.
+- **Security:**
+  - Verifies Microsoft's signature on every request and rejects forged ones.
+  - Only people on the allow list can use the bot.
+  - Blocks messages from other tenants.
+  - The App Secret is stored encrypted.
+- **No public address hard-coded:** fill in **Public URL**. The plugin checks that the address reaches the bot that is running ([docs/public-url.md](docs/public-url.md)).
+- **Restarts automatically** when Enconvo restarts, if the bot was on.
 
-## Cài đặt nhanh
+## Quick start
 
-Cần có sẵn: Enconvo (macOS) hoặc Enconvo Server (Linux), Node.js 20 trở lên, và một Azure Bot. Chưa có Azure Bot thì làm theo [docs/azure-setup.md](docs/azure-setup.md).
+You need: Enconvo (macOS) or Enconvo Server (Linux), Node.js 20 or later, and an Azure Bot. No Azure Bot yet? Follow [docs/azure-setup.md](docs/azure-setup.md).
 
-1. Cài plugin từ mã nguồn:
+1. Install the plugin from source:
 
    ```sh
    git clone https://github.com/hoangvantuan/enconvo-teams-bot.git
    cd enconvo-teams-bot
    npm install
-   npm run build        # build và cài vào Enconvo đang chạy trên máy này
+   npm run build        # builds and installs into the Enconvo running on this machine
    ```
 
-   Cách khác: tải `teams_bot-<version>.zip` ở mục Releases, rồi chạy `enconvo plugin install teams_bot-<version>.zip`.
+   Or download `teams_bot-<version>.zip` from Releases and run `enconvo plugin install teams_bot-<version>.zip`.
 
-2. Mở Enconvo, tìm lệnh **Start Teams Bot** và mở Settings của lệnh này. Điền:
-   - **App ID**, **App Secret**, **Tenant ID**: lấy từ Azure Bot.
-   - **Allowed users**: mã người dùng Microsoft Entra (object ID) của người được dùng bot. Người chưa có trong danh sách nhắn 1-1 cho bot sẽ nhận lại mã của chính họ.
-   - **Public URL**: địa chỉ HTTPS mà Teams dùng để gửi tin tới bot.
-3. Chạy **Start Teams Bot**. Kết quả hiện ra cho biết:
-   - Địa chỉ cần đặt làm *Messaging endpoint* trên Azure Bot: `<Public URL>/api/messages`.
-   - Public URL có tới đúng bot này không.
-4. Tạo gói ứng dụng Teams rồi tải lên Teams: `npm run teams-app -- --app-id <App ID> --name "Tên bot"` (xem [docs/azure-setup.md](docs/azure-setup.md#5-cài-bot-vào-teams)).
+2. Open Enconvo, find the **Start Teams Bot** command and open its Settings. Fill in:
+   - **App ID**, **App Secret**, **Tenant ID**: from the Azure Bot.
+   - **Allowed users**: Microsoft Entra user IDs (object IDs) of the people who may use the bot. Anyone not on the list who messages the bot 1:1 gets their own ID back.
+   - **Public URL**: the HTTPS address Teams uses to send messages to the bot.
+3. Run **Start Teams Bot**. The result shows:
+   - The address to set as the *Messaging endpoint* on the Azure Bot: `<Public URL>/api/messages`.
+   - Whether the Public URL reaches this bot.
+4. Build the Teams app package and upload it to Teams: `npm run teams-app -- --app-id <App ID> --name "Bot name"` (see [docs/azure-setup.md](docs/azure-setup.md#5-install-the-bot-in-teams)).
 
-Dừng bot: chạy **Stop Teams Bot**.
+To stop the bot, run **Stop Teams Bot**.
 
 ## Settings
 
-| Setting | Mặc định | Ý nghĩa |
+| Setting | Default | Meaning |
 |---|---|---|
-| App ID / App Secret / Tenant ID | — | Thông tin của Azure Bot. Bot dùng cho nhiều tổ chức (multi-tenant) thì để trống Tenant ID. |
-| Default agent | Trợ lý chính | Agent trả lời khi cuộc trò chuyện chưa chọn agent khác. |
-| Allowed agents | (tất cả) | Các agent được phép chọn bằng `/agent`, và Lead được phép trả lời ở nơi đã gắn Project (`/project`). |
-| Allowed users | (trống = từ chối tất cả) | Object ID của người được dùng bot, ngăn cách bằng dấu phẩy. |
-| Require @mention in groups and channels | Bật | Trong nhóm và channel, chỉ trả lời tin có @mention bot. Setting này chỉ quyết định bot có trả lời; nó không quyết định Teams gửi tin nào. |
-| Auto-fetch group chat context | Bật | Đọc bù tin group chat bot bỏ lỡ qua Microsoft Graph: khi được @mention và ở nền. Tắt thì agent chỉ thấy những tin Teams gửi tới. Khi Teams đã gửi đủ tin, phần này chỉ còn che tin tới lúc máy tắt, máy ngủ, tunnel đứt; đọc dở vì chạm trần thì vòng nền đi nốt phần còn lại. |
-| Messages to fetch from Teams | 50 | Số tin tối đa bot đọc từ Teams **mỗi lần**: tin group chat bỏ lỡ khi được @mention, phần đọc tiếp ở nền, và tin cũ agent tải về khi tìm. Tối đa 200. 0 = không đọc gì. Cần Tenant ID và quyền RSC. |
-| Keep messages (days) | 0 | Số ngày giữ tin trong kho của plugin. 0 = giữ mãi. Chỉ xóa trong kho này; chat agent và Memory trong Enconvo vẫn giữ ([docs/conversations.md](docs/conversations.md#bộ-nhớ-dài-hạn-của-agent)). |
-| Keep files (days) | 90 | Số ngày giữ file đã tải về; sau đó chỉ còn tên và link. 0 = giữ mãi. |
-| New chat after idle hours | 0 | Sau bao nhiêu giờ không dùng thì tự bắt đầu chat mới. 0 = không bao giờ. |
-| Public URL | — | Địa chỉ HTTPS công khai của bot, dùng để tự kiểm tra và hiện messaging endpoint. |
-| Listen address / Port | `127.0.0.1` / `3978` | Nơi plugin lắng nghe trên máy. |
-| Reverse SSH host / Server port | — / `3978` | Không bắt buộc. Plugin tự giữ một đường SSH ngược tới máy chủ có địa chỉ công khai ([docs/public-url.md](docs/public-url.md#cách-3-ssh-ngược-tới-một-máy-chủ-có-sẵn-địa-chỉ)). |
+| App ID / App Secret / Tenant ID | — | The Azure Bot's credentials. Leave Tenant ID empty for a multi-tenant bot. |
+| Default agent | main assistant | The agent that answers when a conversation has not picked another one. |
+| Allowed agents | (all) | Agents people may pick with `/agent`, and Project Leads allowed to answer where a chat is bound to a Project (`/project`). |
+| Allowed users | (empty = refuse everyone) | Object IDs of the people who may use the bot, separated by commas. |
+| Require @mention in groups and channels | On | In groups and channels, answer only messages that @mention the bot. This decides only whether the bot answers; it does not decide which messages Teams sends. |
+| Auto-fetch group chat context | On | Backfill the group chat messages the bot missed through Microsoft Graph: on @mention and in the background. Off: the agent sees only the messages Teams delivered. Once Teams delivers every message, this only covers messages sent while the computer was off or asleep or the tunnel was down; a read cut short by the limit is finished by the background loop. |
+| Messages to fetch from Teams | 50 | The most messages the bot reads from Teams **per read**: missed group chat messages on @mention, the background follow-up reads, and older messages an agent loads when searching. Up to 200. 0 reads none. Needs Tenant ID and the RSC permission. |
+| Keep messages (days) | 0 | Days the plugin's archive keeps messages. 0 keeps them for good. Deletes only from this archive; agent chats and Memory in Enconvo stay ([docs/conversations.md](docs/conversations.md#agents-long-term-memory)). |
+| Keep files (days) | 90 | Days downloaded files are kept; after that only the name and link remain. 0 keeps them for good. |
+| New chat after idle hours | 0 | Start a new agent chat after this many idle hours. 0 never does. |
+| Public URL | — | The bot's public HTTPS address, used for the self-check and to show the messaging endpoint. |
+| Listen address / Port | `127.0.0.1` / `3978` | Where the plugin listens on this computer. |
+| Reverse SSH host / Server port | — / `3978` | Optional. The plugin keeps a reverse SSH tunnel to a server that has the public address ([docs/public-url.md](docs/public-url.md#option-3-reverse-ssh-to-a-server-that-already-has-an-address)). |
 
-## Lệnh trong Teams
+## Commands in Teams
 
-| Lệnh | Tác dụng |
+| Command | Effect |
 |---|---|
-| `/new` | Bắt đầu cuộc trò chuyện mới; agent đang chọn được giữ nguyên. |
-| `/agents` | Xem các agent được phép (dấu ✅ là agent đang dùng). |
-| `/agent <số hoặc tên>` | Chuyển agent cho cuộc trò chuyện này, đồng thời bắt đầu chat mới. |
-| `/project` | Chỉ trong group chat và channel. `/project` xem các Project của Enconvo; `/project <số hoặc tên>` gắn group chat, hoặc cả channel (mọi thread), vào Project đó để Lead của Project trả lời; `/project off` gỡ gắn. Xem [Gắn group chat hoặc channel vào Project](docs/conversations.md#gắn-group-chat-hoặc-channel-vào-project). |
-| `/status` | Xem agent đang dùng, nơi chat, cuộc trò chuyện đang tiếp tục hay chưa, số tin đã lưu (ở đây và tất cả); nơi đã gắn Project có thêm dòng **Project**; ở group chat và channel thêm dòng **Đọc mọi tin** cho biết quyền RSC đã được cấp chưa. |
-| `/help` | Xem danh sách lệnh. |
+| `/new` | Start a new conversation; the current agent stays. |
+| `/agents` | List the allowed agents (✅ marks the current one). |
+| `/agent <number or name>` | Switch this conversation's agent and start a new chat. |
+| `/project` | Group chats and channels only. `/project` lists Enconvo Projects; `/project <number or name>` binds the group chat, or the whole channel (every thread), to that Project so its Lead answers; `/project off` unbinds. See [Bind a group chat or channel to a Project](docs/conversations.md#bind-a-group-chat-or-channel-to-a-project). |
+| `/status` | Shows the current agent, the kind of chat, whether the conversation continues, and how many messages are archived (here and in total); a bound place adds a **Project** line; group chats and channels add a **Reads every message** line saying whether the RSC permission is granted. |
+| `/help` | List the commands. |
 
-Trong group chat và channel, @mention bot trước lệnh, ví dụ `@Kim /agents`.
+In group chats and channels, @mention the bot before the command, e.g. `@Bot /agents`.
 
-## Lưu ý quan trọng
+## Important notes
 
-- **Bộ nhớ dài hạn của agent dùng chung cho mọi chat.** Plugin tách riêng chat cho từng cuộc trò chuyện. Nhưng nếu agent bật Memory (như Trợ lý chính), điều nó ghi nhớ từ chat này có thể xuất hiện ở chat khác, kể cả chat riêng của chủ máy. Khi dùng bot trong nhóm, nên tạo một agent riêng và tắt Memory cho agent đó.
-- **Yêu cầu duyệt hành động rủi ro** (chạy lệnh, xóa file…) hiện trong Enconvo trên máy chạy bot, không hiện trong Teams.
-- Mỗi Azure Bot chỉ có **một** messaging endpoint. Muốn chạy bot trên hai máy cùng lúc thì cần hai Azure Bot ([docs/public-url.md](docs/public-url.md#nhiều-máy-hoặc-đổi-máy)).
+- **An agent's long-term memory is shared by every chat.** The plugin keeps a separate chat per conversation. But if the agent has Memory on (like the main assistant), what it remembers from one chat can show up in another, including the owner's private chats. For group use, create a dedicated agent and turn Memory off for it.
+- **Approval requests for risky actions** (running commands, deleting files…) appear in Enconvo on the computer running the bot, not in Teams.
+- Each Azure Bot has **one** messaging endpoint. To run the bot on two computers at once you need two Azure Bots ([docs/public-url.md](docs/public-url.md#several-computers-or-moving-to-another-one)).
 
-## Tài liệu
+## Documentation
 
-- [docs/azure-setup.md](docs/azure-setup.md): tạo Azure Bot và cài bot vào Teams.
-- [docs/public-url.md](docs/public-url.md): đưa bot ra internet, đổi máy, chạy nhiều máy.
-- [docs/conversations.md](docs/conversations.md): ngữ cảnh hội thoại trong từng loại chat, @mention, RSC, cách kiểm một nhóm có nhận đủ tin không.
-- [docs/migrate-from-hermes.md](docs/migrate-from-hermes.md): chuyển từ Hermes Agent sang plugin này.
-- [docs/development.md](docs/development.md): cấu trúc mã, kiểm thử, build, phát hành.
-- [docs/troubleshooting.md](docs/troubleshooting.md): xử lý sự cố.
+- [docs/azure-setup.md](docs/azure-setup.md): create the Azure Bot and install it in Teams.
+- [docs/public-url.md](docs/public-url.md): expose the bot to the internet, move it, run it on several computers.
+- [docs/conversations.md](docs/conversations.md): conversation context per kind of chat, @mentions, RSC, how to check that a group receives every message.
+- [docs/migrate-from-hermes.md](docs/migrate-from-hermes.md): move from the Hermes Agent gateway to this plugin.
+- [docs/development.md](docs/development.md): code layout, tests, build, releases.
+- [docs/troubleshooting.md](docs/troubleshooting.md): troubleshooting.
 
-## Giấy phép
+## License
 
-MIT. Xem [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
