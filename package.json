@@ -85,14 +85,14 @@
           "name": "message_retention_days",
           "type": "number",
           "title": "Keep messages (days)",
-          "description": "How long the archive keeps Teams messages, for context and search. 0 keeps them for good.",
+          "description": "How long the plugin's archive keeps Teams messages, for context and search. 0 keeps them for good. Deletes only from this archive: agent chats and Memory in Enconvo stay.",
           "default": 0
         },
         {
           "name": "file_retention_days",
           "type": "number",
           "title": "Keep files (days)",
-          "description": "How long downloaded files and images are kept on this computer; their names and links stay. 0 keeps them for good.",
+          "description": "How long downloaded images are kept on this computer; their names and links stay. Other files are kept as links only. 0 keeps them for good.",
           "default": 90
         },
         {
