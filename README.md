@@ -72,7 +72,7 @@ To stop the bot, run **Stop Teams Bot**.
 | Auto-fetch group chat context | On | Backfill the group chat messages the bot missed through Microsoft Graph: on @mention and in the background. Off: the agent sees only the messages Teams delivered. Once Teams delivers every message, this only covers messages sent while the computer was off or asleep or the tunnel was down; a read cut short by the limit is finished by the background loop. |
 | Messages to fetch from Teams | 50 | The most messages the bot reads from Teams **per read**: missed group chat messages on @mention, the background follow-up reads, and older messages an agent loads when searching. Up to 200. 0 reads none. Needs Tenant ID and the RSC permission. |
 | Keep messages (days) | 0 | Days the plugin's archive keeps messages. 0 keeps them for good. Deletes only from this archive; agent chats and Memory in Enconvo stay ([docs/conversations.md](docs/conversations.md#agents-long-term-memory)). |
-| Keep files (days) | 90 | Days downloaded files are kept; after that only the name and link remain. 0 keeps them for good. |
+| Keep files (days) | 90 | Days downloaded images are kept; after that only the name and link remain. Other files are kept as links only. 0 keeps them for good. |
 | New chat after idle hours | 0 | Start a new agent chat after this many idle hours. 0 never does. |
 | Public URL | — | The bot's public HTTPS address, used for the self-check and to show the messaging endpoint. |
 | Listen address / Port | `127.0.0.1` / `3978` | Where the plugin listens on this computer. |
