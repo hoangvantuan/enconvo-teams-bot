@@ -33,5 +33,6 @@ Enconvo plugin `teams_bot`: forwards Microsoft Teams messages (1:1, group chats,
 
 - Bump the version suffix of `STORE_KEY` in `src/lib/archive.ts` whenever the `Store` class changes; Enconvo's API server outlives plugin updates and otherwise keeps using the old instance (fixed once in 248b1db).
 - Tests that write events must call `setEventsFile` with a temp path; the real `events.jsonl` is guarded only under `node --test`.
+- Run tests through `npm test`, never bare `tsx --test`: `scripts/test.mjs` points HOME at a temp folder. A test that still names an old `STORE_KEY` after a bump otherwise opens the real `teams.db` (happened once while building #13).
 
 <!-- /bmad:context -->
