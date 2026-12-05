@@ -3,8 +3,8 @@ import { test } from "node:test";
 import { type ConversationChoice, describeLoad, moreInTeamsAfterLoad, NO_CONVERSATION, resolveConversationScope } from "../src/api/history.ts";
 
 const chats: ConversationChoice[] = [
-    { key: "19:abc@thread.v2", kind: "groupChat", name: "Nhóm dự án Laavo", chatId: "19:abc@thread.v2" },
-    { key: "19:def@thread.v2", kind: "groupChat", name: "Nhóm dự án SEKISAN", chatId: "19:def@thread.v2" },
+    { key: "19:abc@thread.v2", kind: "groupChat", name: "Orion project team", chatId: "19:abc@thread.v2" },
+    { key: "19:def@thread.v2", kind: "groupChat", name: "Atlas project team", chatId: "19:def@thread.v2" },
     { key: "a:1xyz", kind: "personal", name: "An" },
     {
         key: "19:chan@thread.tacv2;messageid=1700000000001",
@@ -48,12 +48,12 @@ test("a conversation key or chat id names exactly one chat", () => {
 });
 
 test("part of a name, in any case, names one chat", () => {
-    assert.equal(keyOf("laavo"), "19:abc@thread.v2");
+    assert.equal(keyOf("orion"), "19:abc@thread.v2");
     assert.equal(keyOf("SOL-GENERAL"), "19:chan@thread.tacv2;messageid=1700000000001");
 });
 
 test("a name that matches several chats is refused and lists their keys", () => {
-    const note = refusal("Nhóm dự án");
+    const note = refusal("project team");
     assert.match(note, /matches 2 conversations/);
     assert.match(note, /19:abc@thread\.v2/);
     assert.match(note, /19:def@thread\.v2/);
@@ -62,14 +62,14 @@ test("a name that matches several chats is refused and lists their keys", () => 
 
 test("an exact key wins over other chats whose name contains it", () => {
     const conversations: ConversationChoice[] = [
-        { key: "sales", kind: "groupChat", name: "Nhóm Sales" },
-        { key: "19:sales@thread.v2", kind: "groupChat", name: "Nhóm Sales miền Bắc" },
+        { key: "sales", kind: "groupChat", name: "Sales team" },
+        { key: "19:sales@thread.v2", kind: "groupChat", name: "Sales team North" },
     ];
     assert.equal(resolveConversationScope(conversations, "sales").key, "sales");
 });
 
 test("a conversation that matches nothing is refused", () => {
-    const note = refusal("nhóm không tồn tại");
+    const note = refusal("no such group");
     assert.match(note, /^Nothing was searched: no archived conversation matches/);
     assert.match(note, /teams_bot\/conversations/);
 });
