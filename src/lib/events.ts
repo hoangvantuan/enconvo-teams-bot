@@ -107,7 +107,22 @@ export interface ReactionEvent {
     user_id?: string;
 }
 
-export type BotEvent = TurnEvent | CommandEvent | HistoryEvent | ReactionEvent;
+/** A message was edited, deleted or restored in Teams (messageUpdate · messageDelete). */
+export interface ChangeEvent {
+    type: "change";
+    conversation: string;
+    kind: string;
+    /** edited · deleted · restored */
+    change: string;
+    /** Archive id of the changed message, when the archive holds it. */
+    message_id?: number;
+    /** The change was applied to an archived message; false when the message is not archived or was already deleted. */
+    in_archive: boolean;
+    /** The agent had already been given the message, so the change waits for its next turn. */
+    queued: boolean;
+}
+
+export type BotEvent = TurnEvent | CommandEvent | HistoryEvent | ReactionEvent | ChangeEvent;
 
 /** Free text from errors is cut to this, so an error that echoes a prompt leaks little of it. */
 export const ERROR_MAX_CHARS = 300;

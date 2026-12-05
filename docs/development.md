@@ -23,7 +23,7 @@ src/
     auth.ts          Verifies Bot Framework and Entra ID JWTs (jose library)
     connector.ts     Gets the bot's token and sends messages or "typing" to Teams
     config.ts        Reads Settings, writes the log
-    events.ts        Writes the measurement log events.jsonl: turns, commands, history searches, reactions (tested)
+    events.ts        Writes the measurement log events.jsonl: turns, commands, history searches, reactions, edits and deletes (tested)
     tunnel.ts        Reverse SSH (optional)
     public-check.ts  Checks that Public URL reaches the bot that is running
 test/                Tests: teams, store, backfill, flow (runs the real handleMessage), history, config, connector, events
@@ -76,6 +76,7 @@ The bot writes each thing it does as one JSON line in `~/.config/enconvo/teams_b
 | `command` | Each `/…` command | `name`, `ok`, `reply_failed`, `ms_total` |
 | `history` | Each time an agent calls `teams_bot/history` | `conversation`, `mode` (`error` when the search failed, with `error`), `query` (written by the agent, cut to 200 characters), `around`, `load_from_teams`, `results`, `ms_total` |
 | `reaction` | Someone adds or removes a reaction | `message_activity_id` (column `activity_id` in `teams.db`), `added`, `removed`, `user_id` |
+| `change` | Teams sends a `messageUpdate` or `messageDelete` | `conversation`, `kind`, `change` (`edited` · `deleted` · `restored`), `message_id` (ID in `teams.db`, when archived), `in_archive` (the change was applied to an archived message; false when the message is not archived or was already deleted), `queued` (the agent had already been given the message, so its next continued turn gets a `[Note: …]` line; see [conversations.md](conversations.md#archive-and-search)) |
 
 For example, median latency and failed turns per day (needs `jq`; `at` is in UTC, so days here start at midnight UTC):
 
@@ -91,7 +92,7 @@ Reactions to the bot's answers: join `message_activity_id` to `messages.activity
 
 `server.ts` has `setTransport()`, which replaces sending messages to Teams, and exports `handleMessage()`. A temporary route (not committed) can call `handleMessage(config, activity)` with a fake activity and collect the replies. This checks `/…` commands, user permissions, @mentions, pending context and real agent calls without an App Secret.
 
-The test suite uses more seams of the same kind, disabled by default so real behaviour does not change: `setDeps()` (replaces message storage and `fillChatGap`), `setStoreProvider()` (a SQLite archive in a temp folder), `setAgentRouteCaller()` (replaces Enconvo routes: `agent/call` and the three Project routes in `src/lib/projects.ts`; the seam lives in `src/lib/routes.ts`), and `setEventsFile()` (points the measurement log at a temp file; tests that write events must call it). With them, `test/flow.test.ts` runs the real `handleMessage` through whole flows: open questions, recaps, backfill, prompt fences. Graph reads are replaced by assigning a fake `globalThis.fetch` in the test (used in `test/store.test.ts`, `test/backfill.test.ts`, `test/connector.test.ts`).
+The test suite uses more seams of the same kind, disabled by default so real behaviour does not change: `setDeps()` (replaces message storage and `fillChatGap`), `setStoreProvider()` (a SQLite archive in a temp folder), `setAgentRouteCaller()` (replaces Enconvo routes: `agent/call` and the three Project routes in `src/lib/projects.ts`; the seam lives in `src/lib/routes.ts`), and `setEventsFile()` (points the measurement log at a temp file; tests that write events must call it). With them, `test/flow.test.ts` runs the real `handleMessage` (and `handleChange` for edits and deletes) through whole flows: open questions, recaps, backfill, prompt fences, change notes. Graph reads are replaced by assigning a fake `globalThis.fetch` in the test (used in `test/store.test.ts`, `test/backfill.test.ts`, `test/connector.test.ts`).
 
 ## Releases
 

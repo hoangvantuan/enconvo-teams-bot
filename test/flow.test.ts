@@ -16,7 +16,7 @@ import { getStore } from "../src/lib/archive.js";
 import { getConversation, setAgentRouteCaller, setStoreProvider, updateConversation } from "../src/lib/agent.js";
 import { type BotConfig, configFrom } from "../src/lib/config.js";
 import { setEventsFile } from "../src/lib/events.js";
-import { handleMessage, setDeps, setTransport } from "../src/lib/server.js";
+import { handleChange, handleMessage, setDeps, setTransport } from "../src/lib/server.js";
 import { type ConversationInfo, Store } from "../src/lib/store.js";
 import { type Activity, cleanText, mentionsBot } from "../src/lib/teams.js";
 
@@ -278,7 +278,7 @@ function at(minutes: number): string {
  * The instance the plugin's own code opens: archive.ts keeps one store on globalThis under a name that
  * carries the store's version, so a test that runs the real archive has to hand its store over there.
  */
-const STORE_GLOBALS = ["__enconvo_teams_bot_store_v4__", "__enconvo_teams_bot_store_v3__", "__enconvo_teams_bot_store_v2__"];
+const STORE_GLOBALS = ["__enconvo_teams_bot_store_v5__", "__enconvo_teams_bot_store_v4__", "__enconvo_teams_bot_store_v3__", "__enconvo_teams_bot_store_v2__"];
 
 /**
  * Hands the real archive this test's store, and stubs Microsoft's sign-in and Graph with `page`: given the
@@ -1257,4 +1257,156 @@ test("binding and unbinding open a new chat even when the Lead is the conversati
     const back = h.lastCall("agent/call");
     assert.equal(back.agentId, "agent|main", "the chat inside the Project is not continued after unbinding");
     assert.equal(back.sessionId, undefined);
+});
+
+// ---- edits and deletes made in Teams --------------------------------------
+
+/** An edit, delete or restore of message `id`, as Teams sends it. */
+function change(id: string, eventType: "editMessage" | "undeleteMessage" | "softDeleteMessage", text = ""): Activity {
+    return {
+        type: eventType === "softDeleteMessage" ? "messageDelete" : "messageUpdate",
+        id,
+        timestamp: at(30),
+        serviceUrl: "https://smba.trafficmanager.net/emea/",
+        text,
+        from: { id: AN.id, aadObjectId: AN.id, name: AN.name },
+        recipient: BOT,
+        conversation: { id: KEY, conversationType: "groupChat", name: GROUP.name },
+        channelData: { eventType },
+    };
+}
+
+/** The HH:MM the note shows for a message sent at `iso`: local time, as the bot writes it. */
+function hhmm(iso: string): string {
+    const date = new Date(iso);
+    return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+test("an edit of a message the agent saw reaches the continued chat once", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "book the room for Monday", at: at(0) }));
+    handleChange(change("m1", "editMessage", "book the room for Tuesday"));
+    assert.equal(h.store.keywordSearch("Tuesday", {}, 10)[0]?.length, 1, "the archive holds the new text");
+
+    await h.run(message({ id: "m2", sender: AN, text: "is it booked?", at: at(5) }));
+    const prompt = String(h.lastCall("agent/call").message);
+    const note = `[Note: An's message at ${hhmm(at(0))} was edited to "book the room for Tuesday"]`;
+    assert.equal(prompt.split(note).length - 1, 1, "the note is there exactly once");
+    assert.equal(h.lastCall("agent/call").sessionId, "s-1", "the saved chat is continued");
+    assert.deepEqual(getConversation(KEY).pendingChanges ?? [], [], "the queue clears once the agent has it");
+
+    await h.run(message({ id: "m3", sender: AN, text: "thanks", at: at(6) }));
+    assert.doesNotMatch(String(h.lastCall("agent/call").message), /was edited/, "the next turn says nothing more");
+});
+
+test("a delete of a seen message is reported, and an edit then a delete give one note", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "the code is 1234", at: at(0) }));
+    handleChange(change("m1", "editMessage", "the code is 5678"));
+    handleChange(change("m1", "softDeleteMessage"));
+    assert.equal(getConversation(KEY).pendingChanges?.length, 1, "one entry per message");
+
+    await h.run(message({ id: "m2", sender: AN, text: "what did I say?", at: at(5) }));
+    const prompt = String(h.lastCall("agent/call").message);
+    assert.ok(prompt.includes(`[Note: An's message at ${hhmm(at(0))} was deleted]`));
+    assert.doesNotMatch(prompt, /was edited|5678/);
+});
+
+test("an edit arriving after a delete leaves the message deleted and the note says deleted", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "old words", at: at(0) }));
+    handleChange(change("m1", "softDeleteMessage"));
+    handleChange(change("m1", "editMessage", "late edit"));
+    const id = h.store.findByActivity("m1", KEY)!;
+    assert.deepEqual(h.store.getMessages([id]), [], "still deleted");
+    assert.deepEqual(
+        getConversation(KEY).pendingChanges?.map((p) => p.change),
+        ["deleted"],
+    );
+});
+
+test("a restored message is visible again and the agent hears it was restored", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "deadline is Friday", at: at(0) }));
+    handleChange(change("m1", "softDeleteMessage"));
+    handleChange(change("m1", "undeleteMessage", "deadline is Friday"));
+    const id = h.store.findByActivity("m1", KEY)!;
+    assert.equal(h.store.getMessages([id])[0]?.text, "deadline is Friday");
+
+    await h.run(message({ id: "m2", sender: AN, text: "remind me", at: at(5) }));
+    assert.ok(String(h.lastCall("agent/call").message).includes(`[Note: An's message at ${hhmm(at(0))} was restored: "deadline is Friday"]`));
+});
+
+test("a change to a message the agent has not been given yet adds no note", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "start", at: at(0) }));
+    await h.run(message({ id: "m2", sender: BEN, text: "lunch at 12", at: at(1), mention: false }));
+    handleChange(change("m2", "editMessage", "lunch at 13"));
+    assert.equal(getConversation(KEY).pendingChanges, undefined);
+
+    await h.run(message({ id: "m3", sender: AN, text: "when is lunch?", at: at(5) }));
+    const prompt = String(h.lastCall("agent/call").message);
+    assert.doesNotMatch(prompt, /\[Note: .* was edited/);
+    assert.match(prompt, /Ben: lunch at 13/, "it reaches the agent as unseen context with its new text");
+});
+
+test("a change to a message the archive does not hold is only logged as an event", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "start", at: at(0) }));
+    handleChange(change("unknown", "editMessage", "secret words"));
+    assert.equal(getConversation(KEY).pendingChanges, undefined);
+    const event = h.events().find((e) => e.type === "change");
+    assert.deepEqual(event && { ...event, at: undefined }, {
+        at: undefined,
+        type: "change",
+        conversation: KEY,
+        kind: "groupChat",
+        change: "edited",
+        in_archive: false,
+        queued: false,
+    });
+});
+
+test("every change writes one change event without the message text", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "first words", at: at(0) }));
+    handleChange(change("m1", "editMessage", "secret new words"));
+    handleChange(change("m1", "softDeleteMessage"));
+    const events = h.events().filter((e) => e.type === "change");
+    assert.deepEqual(
+        events.map((e) => [e.change, e.in_archive, e.queued, typeof e.message_id]),
+        [
+            ["edited", true, true, "number"],
+            ["deleted", true, true, "number"],
+        ],
+    );
+    assert.doesNotMatch(JSON.stringify(events), /secret|first words/);
+});
+
+test("a failed turn keeps the queued changes; a new chat gets the archive instead and clears them", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "plan A", at: at(0) }));
+    handleChange(change("m1", "editMessage", "plan B"));
+
+    // The saved chat fails, and so does the new one opened for the retry.
+    h.failNext("agent/call");
+    h.failNext("agent/call");
+    await h.run(message({ id: "m2", sender: AN, text: "which plan?", at: at(5) }));
+    assert.equal(getConversation(KEY).pendingChanges?.length, 1, "the agent never got it, so it is kept");
+
+    // The saved chat is gone now, so a new chat opens: it reads plan B in the recap, not as a note.
+    await h.run(message({ id: "m3", sender: AN, text: "which plan now?", at: at(6) }));
+    const prompt = String(h.lastCall("agent/call").message);
+    assert.equal(h.lastCall("agent/call").sessionId, undefined, "a new chat");
+    assert.doesNotMatch(prompt, /was edited/);
+    assert.match(prompt, /An: plan B/);
+    assert.deepEqual(getConversation(KEY).pendingChanges ?? [], []);
 });
