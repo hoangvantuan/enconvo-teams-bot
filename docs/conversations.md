@@ -116,7 +116,7 @@ Plugin lưu vào một file SQLite, `~/.config/enconvo/teams_bot/teams.db`:
 - Mọi tin bot nhận được (có hay không @mention) và mọi tin bot trả lời, kèm người gửi, thời gian, nơi chat, link tới tin trên Teams và dữ liệu gốc Teams gửi.
 - **Tin sửa trên Teams** được cập nhật. **Tin xóa trên Teams** bị xóa nội dung, dữ liệu gốc và file; chỉ còn dấu "đã xóa". Việc này chỉ xảy ra khi Teams báo việc xóa cho bot; khi thử xóa bằng Graph API, Teams không báo.
 - **File:** file gửi trong chat 1-1 và ảnh dán vào tin được tải về `~/.config/enconvo/teams_bot/files/` (tối đa 50 MB mỗi file) và đưa cho agent đọc. File chia sẻ trong nhóm hoặc channel nằm trên SharePoint: plugin chỉ lưu tên và link.
-- **Thời hạn lưu:** *Keep messages (days)* (mặc định 0: giữ mãi) và *Keep files (days)* (mặc định 90: sau đó chỉ còn tên và link). Plugin dọn mỗi 6 giờ.
+- **Thời hạn lưu:** *Keep messages (days)* (mặc định 0: giữ mãi) và *Keep files (days)* (mặc định 90: sau đó chỉ còn tên và link). Plugin dọn mỗi 6 giờ. Việc dọn chỉ xóa trong kho này và thư mục `files/` của plugin. Chat agent và Memory trong Enconvo không bị xóa (xem [Bộ nhớ dài hạn của agent](#bộ-nhớ-dài-hạn-của-agent)).
 
 Agent tìm trong kho qua route `teams_bot/history`, chỉ trong cuộc trò chuyện đang chat (skill `teams_bot` hướng dẫn agent cách dùng):
 
@@ -198,7 +198,10 @@ Khi dùng bot ở nơi nhiều người cùng đọc:
 2. Đặt agent này làm **Default agent**.
 3. Giới hạn **Allowed agents** để mọi người không chuyển sang agent có quyền rộng hơn. Danh sách này cũng chặn `/project`: Lead của Project phải nằm trong đó thì mới gắn được.
 4. Dùng agent **ít công cụ**: nội dung nhóm là dữ liệu không tin cậy, và yêu cầu duyệt hành động rủi ro chỉ hiện trong Enconvo trên máy chạy bot.
-5. Đặt **Keep messages (days)**, ví dụ 90, để kho không giữ tin của nhóm mãi mãi.
+5. Đặt **Keep messages (days)**, ví dụ 90, để kho của plugin không giữ tin của nhóm mãi mãi. Cài đặt này chỉ xóa tin trong kho của plugin (`teams.db`) và file đã tải về của các tin đó. Nó không xóa chat agent trong Enconvo, nơi còn mọi tin bot đã gửi cho agent, và không xóa Memory. Plugin cũng không có cách xóa chat Enconvo. Để phần trong Enconvo không phình to:
+   - đặt **New chat after idle hours** (ví dụ 24) để mỗi chat agent ngắn;
+   - tắt Memory cho agent dùng trên Teams (bước 1);
+   - xóa chat cũ bằng tay trong Enconvo khi cần.
 6. Báo cho nhóm biết bot lưu tin của nhóm để làm ngữ cảnh và tìm kiếm, trước khi thêm bot vào.
 
 Agent cũng chỉ tìm được trong cuộc trò chuyện hiện tại: route `teams_bot/history` bắt buộc `conversation` và từ chối khi thiếu hoặc nhập nhằng. Đó là chặn mềm, không phải chặn quyền: agent vẫn truyền được key của cuộc trò chuyện khác nếu lệnh dặn của nó cho phép, nên đừng dựa vào nó để tách dữ liệu riêng tư.
