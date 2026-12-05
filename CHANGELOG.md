@@ -1,8 +1,16 @@
 # Changelog
 
-## Unreleased
+## 1.4.0 — 2026-12-05
 
+- **Bind a group chat or channel to an Enconvo Project:** `/project` lists Projects, `/project <number or name>` binds the group chat, or the whole channel (every thread), so the Project's Lead answers there, and `/project off` unbinds. The Lead must be in **Allowed agents**; `/status` shows a **Project** line. See `docs/conversations.md`.
+- **Files are handed over as links only:** files posted in 1:1 chats are no longer downloaded (Teams' `downloadUrl` needs a certificate-backed token from 2027-03-01). Like group chat and channel files, they reach the agent as name and link, with a note telling the agent to read the link with whatever tools it has, and to say so and give the link when it cannot. Pasted images are still downloaded.
+- **Channel threads are read on @mention:** when the bot is @mentioned in a channel thread, it reads that thread through Microsoft Graph (up to **Messages to fetch from Teams**), so the agent sees replies sent before the bot was installed, while the computer was off, and from other bots and Workflows. Only that thread is read; there is no background read for channels.
+- **Adaptive Cards, code snippets and forwarded messages** add their text to the message as plain lines (`[Card: …]`, `[Code snippet: name (language)]`, `[Forwarded from X: …]`), so they are searchable and reach the agent.
+- **Edits and deletes reach the agent:** a message edited, deleted or restored in Teams after the agent saw it adds a `[Note: …]` line to the next continued turn. The agent chat itself is never edited.
+- **Backfill skips groups that removed the app:** a group where Graph answers 403 or 404 on the first page is logged once and skipped by background backfill, even after a restart, until the group sends the bot an activity again.
+- **Clearer retention settings:** **Keep messages** and **Keep files** say that cleanup deletes only from the plugin's archive (agent chats and Memory in Enconvo stay), and that files other than images are kept as links only.
 - **English throughout:** the bot's replies in Teams (`/help`, `/status`, `/agents`, `/project`, errors and questions) are now in English, and so are the README, `docs/` and this changelog.
+- Tests run with a throwaway HOME, so they never touch the real `teams.db` or log.
 
 ## 1.3.1 — 2026-12-04
 

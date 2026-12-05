@@ -4,7 +4,7 @@ description: >
   Chat with Enconvo agents from Microsoft Teams: 1:1 chats, group chats and channel threads.
 metadata:
   author: hoangvantuan
-  version: "1.3.1"
+  version: "1.4.0"
 ---
 # Teams Bot archive
 
