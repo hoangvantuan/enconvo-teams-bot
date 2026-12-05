@@ -3,7 +3,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { type BackfillDeps, backfillGroupChats, continueGapFill, fillGapsTick, gapCursorAfter, GAP_START, mergeGapCursor, WAKE_GAP_MS } from "../src/lib/backfill.ts";
+import {
+    type BackfillDeps,
+    backfillGroupChats,
+    continueGapFill,
+    fillGapsTick,
+    gapCursorAfter,
+    GAP_START,
+    mergeGapCursor,
+    resumeGapReads,
+    WAKE_GAP_MS,
+} from "../src/lib/backfill.ts";
 import { type ConversationInfo, isoTime, Store } from "../src/lib/store.ts";
 import { graphMessageToActivity, type GraphChatMessage, mentionsBot } from "../src/lib/teams.ts";
 
@@ -33,10 +43,10 @@ function sample(n: number, options: { mention?: boolean } = {}): GraphChatMessag
     };
 }
 
-/** A Teams stand-in: one chat's messages, newest first, `pageSize` a page, with a next link. */
+/** A Teams stand-in: one chat's messages, newest first, `pageSize` a page, with a next link. A `fail` page is refused with `failStatus` (403 unless given). */
 function fakeGraph(
     chats: Map<string, GraphChatMessage[]>,
-    options: { pageSize?: number; fail?: (page: number, chatId: string) => boolean } = {},
+    options: { pageSize?: number; fail?: (page: number, chatId: string) => boolean; failStatus?: number } = {},
 ): { fetch: typeof fetch; calls: string[] } {
     const pageSize = options.pageSize ?? 1000;
     const calls: string[] = [];
@@ -49,7 +59,7 @@ function fakeGraph(
         const chatId = decodeURIComponent(/\/chats\/([^/]+)\/messages/.exec(url.pathname)?.[1] ?? "");
         const page = Number(url.searchParams.get("page") ?? "1");
         calls.push(`${chatId}#${page}`);
-        if (options.fail?.(page, chatId)) return new Response(JSON.stringify({ error: { code: "Forbidden" } }), { status: 403 });
+        if (options.fail?.(page, chatId)) return new Response(JSON.stringify({ error: { code: "Refused" } }), { status: options.failStatus ?? 403 });
         const filter = url.searchParams.get("$filter");
         let list = [...(chats.get(chatId) ?? [])].sort((a, b) => Date.parse(b.createdDateTime) - Date.parse(a.createdDateTime));
         if (filter?.includes(" lt ")) {
@@ -348,7 +358,8 @@ test("a chat whose reads keep failing is left alone for a while, so the others g
     });
     store.updateState(bad, (state) => ({ ...state, gapResumeBefore: isoTime(sample(99).createdDateTime), gapFilledUntil: GAP_START }), "groupChat");
     const messages = Array.from({ length: 120 }, (_, i) => sample(i + 1));
-    const graph = fakeGraph(new Map([[GROUP, messages]]), { fail: (_page, chatId) => chatId === bad });
+    // 500, not 403: a refusal that may heal backs off; a 403 would mark the chat as not installed.
+    const graph = fakeGraph(new Map([[GROUP, messages]]), { fail: (_page, chatId) => chatId === bad, failStatus: 500 });
 
     await withGraph(graph, async () => {
         const deps = depsFor(store);
@@ -417,5 +428,118 @@ test("continueGapFill does nothing for a chat with no unfinished gap", async () 
     const result = await withGraph(graph, () => continueGapFill(depsFor(store), GROUP));
     assert.deepEqual(result, { added: 0, missedMentions: 0, truncated: false, done: true });
     assert.deepEqual(graph.calls, []);
+    store.close();
+});
+
+/** Collects what the worker logs, so a test can check the WARN lines. */
+function logLines(deps: BackfillDeps): Array<{ level: string; message: string }> {
+    const lines: Array<{ level: string; message: string }> = [];
+    deps.log = (level, message) => void lines.push({ level, message });
+    return lines;
+}
+
+const warnings = (lines: Array<{ level: string; message: string }>) => lines.filter((line) => line.level === "WARN").map((line) => line.message);
+
+test("a failed background read logs the HTTP status Teams answered, and the chat backs off", async () => {
+    const store = tempStore();
+    store.saveConversationInfo(groupChat(GROUP));
+    const graph = fakeGraph(new Map([[GROUP, [sample(1)]]]), { fail: () => true, failStatus: 500 });
+
+    await withGraph(graph, async () => {
+        const deps = depsFor(store);
+        const lines = logLines(deps);
+        await fillGapsTick(deps, undefined, T0);
+        const warned = warnings(lines);
+        assert.equal(warned.length, 1);
+        assert.match(warned[0], /HTTP 500/);
+        assert.match(warned[0], /trying it again in 5 min/, "the chat backs off as before");
+    });
+    assert.equal(store.getState(GROUP).gapReadRefused, undefined, "a 500 does not mean the app is gone");
+    store.close();
+});
+
+for (const status of [403, 404]) {
+    test(`a ${status} with nothing read marks the chat, and later passes leave it alone without a warning`, async () => {
+        const dbFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "teams-bot-backfill-")), "teams.db");
+        const store = new Store(dbFile);
+        store.saveConversationInfo(groupChat(GROUP));
+        // A stretch left unread, so the continue pass would pick the chat up if it were not marked.
+        store.updateState(GROUP, (state) => ({ ...state, gapResumeBefore: isoTime(sample(5).createdDateTime), gapFilledUntil: GAP_START }), "groupChat");
+        const graph = fakeGraph(new Map([[GROUP, [sample(1)]]]), { fail: () => true, failStatus: status });
+
+        await withGraph(graph, async () => {
+            const deps = depsFor(store);
+            const lines = logLines(deps);
+            await fillGapsTick(deps, undefined, T0);
+            assert.equal(store.getState(GROUP).gapReadRefused, status, "the mark is kept in the conversation state");
+            const warned = warnings(lines);
+            assert.equal(warned.length, 1, "one warning");
+            assert.match(warned[0], new RegExp(`HTTP ${status}`));
+            assert.match(warned[0], /paused until the chat sends the bot something/);
+            const asked = graph.calls.length;
+            store.close();
+
+            // A restart: a new Store on the same file, so only the persisted mark is left (the in-memory
+            // backoff is per Store and starts empty); then a wake and a continue pass.
+            const reopened = new Store(dbFile);
+            try {
+                const restarted = depsFor(reopened);
+                const later = logLines(restarted);
+                await fillGapsTick(restarted, undefined, T0 + 10 * 60 * 60_000);
+                await fillGapsTick(restarted, T0, T0 + WAKE_GAP_MS + 60_000);
+                await fillGapsTick(restarted, T0 + WAKE_GAP_MS + 60_000, T0 + WAKE_GAP_MS + 120_000);
+                assert.equal(graph.calls.length, asked, "Teams is not asked about the marked chat again");
+                assert.equal(warnings(later).length, 0, "no further warning");
+            } finally {
+                reopened.close();
+            }
+        });
+    });
+}
+
+test("a marked chat that is heard from again is read on the next pass", async () => {
+    const store = tempStore();
+    store.saveConversationInfo(groupChat(GROUP));
+    let refuse = true;
+    const graph = fakeGraph(new Map([[GROUP, [sample(1), sample(2)]]]), { fail: () => refuse, failStatus: 403 });
+
+    await withGraph(graph, async () => {
+        const deps = depsFor(store);
+        await fillGapsTick(deps, undefined, T0);
+        assert.equal(store.getState(GROUP).gapReadRefused, 403);
+
+        refuse = false;
+        assert.equal(resumeGapReads(store, GROUP), true, "an activity from the chat clears the mark");
+        assert.equal(store.getState(GROUP).gapReadRefused, undefined);
+        const report = await fillGapsTick(deps, undefined, T0 + 60 * 60_000);
+        assert.equal(report.chats, 1, "the startup pass reads the chat from Teams again");
+        assert.equal(store.countMessages(GROUP), 2);
+    });
+    store.close();
+});
+
+test("clearing the mark writes nothing for a chat that carries none", () => {
+    const store = tempStore();
+    assert.equal(resumeGapReads(store, "a:personal"), false);
+    assert.equal(store.listConversations().length, 0, "no conversation row is created");
+    store.saveConversationInfo(groupChat(GROUP));
+    store.updateState(GROUP, (state) => ({ ...state, gapFilledUntil: GAP_START }), "groupChat");
+    assert.equal(resumeGapReads(store, GROUP), false);
+    assert.deepEqual(store.getState(GROUP), { gapFilledUntil: GAP_START });
+    store.close();
+});
+
+test("a 403 after a page was read does not mark the chat: the read resumes below as before", async () => {
+    const store = tempStore();
+    store.saveConversationInfo(groupChat(GROUP));
+    const messages = Array.from({ length: 120 }, (_, i) => sample(i + 1));
+    const graph = fakeGraph(new Map([[GROUP, messages]]), { pageSize: 50, fail: (page) => page === 2, failStatus: 403 });
+
+    await withGraph(graph, async () => {
+        await fillGapsTick(depsFor(store), undefined, T0);
+    });
+    const state = store.getState(GROUP);
+    assert.equal(state.gapReadRefused, undefined);
+    assert.equal(state.gapResumeBefore, isoTime(sample(71).createdDateTime));
     store.close();
 });

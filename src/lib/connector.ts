@@ -101,32 +101,36 @@ interface GraphPage {
     "@odata.nextLink"?: string;
 }
 
+/** One page as Teams answered it: the page, or the HTTP status it was refused with (none for a network or parse error). */
+type PageAnswer = { body: GraphPage; status?: undefined } | { body?: undefined; status?: number };
+
 /**
  * Reads one page of messages, waiting as Teams asks (Retry-After) and trying again while it answers 429
- * or 503. `undefined` means the page stayed unread: the pages read before it still count.
+ * or 503. No `body` means the page stayed unread (the pages read before it still count); `status` then
+ * tells what Teams last answered for it.
  */
-async function readPage(url: string, token: string, sleep: (ms: number) => Promise<void>): Promise<GraphPage | undefined> {
+async function readPage(url: string, token: string, sleep: (ms: number) => Promise<void>): Promise<PageAnswer> {
     for (let attempt = 0; attempt <= MAX_RETRIES_PER_PAGE; attempt++) {
         let response: Response;
         try {
             response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
         } catch {
-            return undefined;
+            return {};
         }
         const askedToWait = response.status === 429 || response.status === 503;
         if (!askedToWait) {
-            if (!response.ok) return undefined;
+            if (!response.ok) return { status: response.status };
             try {
-                return (await response.json()) as GraphPage;
+                return { body: (await response.json()) as GraphPage };
             } catch {
-                return undefined;
+                return {};
             }
         }
-        if (attempt === MAX_RETRIES_PER_PAGE) return undefined;
+        if (attempt === MAX_RETRIES_PER_PAGE) return { status: response.status };
         const asked = retryAfterMs(response) ?? PAGE_DELAY_MS;
         await sleep(Math.min(asked, MAX_RETRY_WAIT_MS));
     }
-    return undefined;
+    return {};
 }
 
 /** What a read of the chat answered, and how much of it is missing. */
@@ -136,6 +140,8 @@ export interface ReadChatMessagesResult {
     more: boolean;
     /** Some page could not be read, so `messages` is only part of the chat as far as it was read. */
     incomplete: boolean;
+    /** When `incomplete` because Teams refused a page: the HTTP status it answered (unset for a network or parse error). */
+    status?: number;
 }
 
 /**
@@ -166,8 +172,12 @@ export async function readChatMessages(
     while (url) {
         if (page > 0) await sleep(PAGE_DELAY_MS);
         page++;
-        const body = await readPage(url, token, sleep);
-        if (!body) return { messages, more: false, incomplete: true };
+        const answer = await readPage(url, token, sleep);
+        const body = answer.body;
+        if (!body) {
+            const refused = answer.status === undefined ? {} : { status: answer.status };
+            return { messages, more: false, incomplete: true, ...refused };
+        }
         for (const message of body.value ?? []) {
             if (stopAt !== undefined && Date.parse(message.createdDateTime) < stopAt) {
                 return { messages, more: false, incomplete: false };

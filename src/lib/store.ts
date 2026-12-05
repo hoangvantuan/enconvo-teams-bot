@@ -41,6 +41,12 @@ export interface ConversationState {
     gapResumeTop?: string;
     /** The Teams id of the person the agent's open question was asked of. */
     openQuestionAskedOf?: string;
+    /**
+     * Group chats only: the HTTP status (403 or 404) Graph refused a background gap read with, before it
+     * returned anything. The app is not installed there any more, so background reads skip the chat until
+     * it sends the bot an activity again, which clears this.
+     */
+    gapReadRefused?: number;
 }
 
 export interface ConversationInfo {

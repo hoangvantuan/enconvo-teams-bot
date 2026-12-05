@@ -97,6 +97,7 @@ test("readChatMessages tries a refusing page twice, then says it is incomplete",
     const result = await readChatMessages(credentials, chat, { limit: 5, sleep });
     assert.deepEqual(result.messages, []);
     assert.equal(result.incomplete, true);
+    assert.equal(result.status, 503, "the status of the refused page is reported");
     assert.equal(urls.length, 3);
     assert.deepEqual(sleeps, [1000, 1000]);
 });
@@ -108,8 +109,22 @@ test("readChatMessages keeps the pages it read when a later page fails", async (
     assert.deepEqual(result.messages.map((m) => m.id), ["50", "40"]);
     assert.equal(result.incomplete, true);
     assert.equal(result.more, false);
+    assert.equal(result.status, 403);
     assert.equal(urls.length, 2);
     assert.deepEqual(sleeps, [PAGE_DELAY_MS]);
+});
+
+test("readChatMessages reports no status when Teams could not be reached", async () => {
+    let graphCalls = 0;
+    globalThis.fetch = (async (input: string | URL) => {
+        if (String(input).includes("login.microsoftonline.com")) return Response.json({ access_token: "t", expires_in: 3600 });
+        graphCalls++;
+        throw new TypeError("fetch failed");
+    }) as typeof fetch;
+    const result = await readChatMessages(credentials, chat, { limit: 5, sleep: async () => {} });
+    assert.equal(graphCalls, 1);
+    assert.equal(result.incomplete, true);
+    assert.equal(result.status, undefined);
 });
 
 test("readChatMessages pauses between one page and the next", async () => {

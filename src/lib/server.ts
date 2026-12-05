@@ -3,6 +3,7 @@ import http from "http";
 import { chooseAgent, getConversation, listAgents, type NewChatReason, planTurn, resetSession, runTurn, store, type TurnReport } from "./agent.js";
 import { closeStore, fillChatGap, recordChange, recordIncoming, recordReply, startArchiveWorker, stopArchiveWorker } from "./archive.js";
 import { AuthError, verifyBotFrameworkToken } from "./auth.js";
+import { resumeGapReads } from "./backfill.js";
 import { type BotConfig, loadConfig, log, missingSettings } from "./config.js";
 import { recordEvent, shortError } from "./events.js";
 import { checkMessageAccess, type ConversationRef, type Credentials, getBotToken, sendText, sendTyping } from "./connector.js";
@@ -672,6 +673,12 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse): P
     state.status.lastActivityAt = new Date().toISOString();
 
     if (!activity.serviceUrl || !activity.conversation?.id) return;
+    // Any activity from a chat means the app is there again: background gap reads may take it up.
+    try {
+        if (resumeGapReads(store(), conversationKey(activity))) log("INFO", `Background reads of ${conversationKey(activity)} resumed: the chat was heard from again`);
+    } catch (error) {
+        log("WARN", "Could not resume background reads for a chat that was heard from again", error);
+    }
     if (activity.type === "message") {
         enqueue(activity.conversation.id, () => handleMessage(config, activity));
     } else if (activity.type === "messageUpdate" || activity.type === "messageDelete") {
