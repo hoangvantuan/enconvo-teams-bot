@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MAX_RETRY_WAIT_MS, PAGE_DELAY_MS, readChatMessages } from "../src/lib/connector.ts";
+import { MAX_RETRY_WAIT_MS, PAGE_DELAY_MS, readChatMessages, readThreadMessages } from "../src/lib/connector.ts";
 
 const credentials = { appId: "app", appPassword: "secret", tenantId: "tenant" };
 const message = (minute: number) => ({ id: String(minute), createdDateTime: `2026-12-03T10:${String(minute).padStart(2, "0")}:00.5Z` });
@@ -138,4 +138,91 @@ test("readChatMessages pauses between one page and the next", async () => {
     assert.deepEqual(result.messages.map((m) => m.id), ["50", "40", "30"]);
     assert.equal(result.incomplete, false);
     assert.deepEqual(sleeps, [PAGE_DELAY_MS, PAGE_DELAY_MS]);
+});
+
+// ---- channel threads ------------------------------------------------------
+
+const thread = { teamGroupId: "group-1", channelId: "19:chan@thread.tacv2", rootId: "1700000000000" };
+const repliesUrl = (page?: number) =>
+    `https://graph.microsoft.com/v1.0/teams/group-1/channels/chan/messages/1700000000000/replies?page=${page}`;
+const root = { id: "1700000000000", createdDateTime: "2026-12-03T10:00:00.5Z" };
+const single = (one: typeof root) => () => Response.json(one);
+
+test("readThreadMessages reads the replies newest first across pages, then the root", async () => {
+    const urls = fakeSequence([page([message(50), message(40)], repliesUrl(2)), page([message(30)]), single(root)]);
+    const { sleeps, sleep } = waits();
+    const result = await readThreadMessages(credentials, thread, { limit: 10, includeRoot: true, sleep });
+    assert.deepEqual(result.messages.map((m) => m.id), ["50", "40", "30", "1700000000000"]);
+    assert.equal(result.more, false);
+    assert.equal(result.incomplete, false);
+    assert.equal(urls.length, 3);
+    assert.equal(
+        decodeURIComponent(urls[0]),
+        "https://graph.microsoft.com/v1.0/teams/group-1/channels/19:chan@thread.tacv2/messages/1700000000000/replies?$top=50",
+    );
+    assert.doesNotMatch(decodeURIComponent(urls[0]), /\$orderby/, "Graph supports only $top on replies");
+    assert.equal(urls[1], repliesUrl(2));
+    assert.equal(
+        decodeURIComponent(urls[2]),
+        "https://graph.microsoft.com/v1.0/teams/group-1/channels/19:chan@thread.tacv2/messages/1700000000000",
+    );
+    assert.deepEqual(sleeps, [PAGE_DELAY_MS, PAGE_DELAY_MS], "a pause before the second page and before the root");
+});
+
+test("readThreadMessages leaves the root out when it is not asked for", async () => {
+    const urls = fakeSequence([page([message(50)])]);
+    const result = await readThreadMessages(credentials, thread, { limit: 10, includeRoot: false, sleep: async () => {} });
+    assert.deepEqual(result.messages.map((m) => m.id), ["50"]);
+    assert.equal(urls.length, 1);
+});
+
+test("readThreadMessages stops at the watermark and does not fetch the root", async () => {
+    const urls = fakeSequence([page([message(50), message(40), message(30)]), single(root)]);
+    const result = await readThreadMessages(credentials, thread, {
+        limit: 10,
+        stopAt: "2026-12-03T10:35:00Z",
+        includeRoot: true,
+        sleep: async () => {},
+    });
+    assert.deepEqual(result.messages.map((m) => m.id), ["50", "40"]);
+    assert.equal(result.more, false);
+    assert.equal(result.incomplete, false);
+    assert.equal(urls.length, 1, "the root is older than the watermark");
+});
+
+test("readThreadMessages keeps the newest replies up to the limit, and the root does not fit", async () => {
+    const urls = fakeSequence([page([message(50), message(40), message(30)]), single(root)]);
+    const result = await readThreadMessages(credentials, thread, { limit: 2, includeRoot: true, sleep: async () => {} });
+    assert.deepEqual(result.messages.map((m) => m.id), ["50", "40"]);
+    assert.equal(result.more, true);
+    assert.equal(urls.length, 1);
+});
+
+test("readThreadMessages says more when only the root is left over the limit", async () => {
+    const urls = fakeSequence([page([message(50), message(40)]), single(root)]);
+    const result = await readThreadMessages(credentials, thread, { limit: 2, includeRoot: true, sleep: async () => {} });
+    assert.deepEqual(result.messages.map((m) => m.id), ["50", "40"]);
+    assert.equal(result.more, true);
+    assert.equal(urls.length, 1, "the root is not fetched when it cannot be kept");
+});
+
+test("readThreadMessages reports a refused replies page and does not ask for the root", async () => {
+    const urls = fakeSequence([refused(403), single(root)]);
+    const result = await readThreadMessages(credentials, thread, { limit: 10, includeRoot: true, sleep: async () => {} });
+    assert.deepEqual(result.messages, []);
+    assert.equal(result.incomplete, true);
+    assert.equal(result.status, 403);
+    assert.equal(urls.length, 1);
+});
+
+test("readThreadMessages keeps the replies when the root cannot be read", async () => {
+    fakeSequence([page([message(50)]), refused(404)]);
+    const result = await readThreadMessages(credentials, thread, { limit: 10, includeRoot: true, sleep: async () => {} });
+    assert.deepEqual(result.messages.map((m) => m.id), ["50"]);
+    assert.equal(result.incomplete, true);
+    assert.equal(result.status, 404);
+});
+
+test("readThreadMessages needs the Tenant ID", async () => {
+    await assert.rejects(readThreadMessages({ ...credentials, tenantId: "" }, thread, { limit: 5, includeRoot: true }), /Tenant ID/);
 });

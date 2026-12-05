@@ -296,9 +296,10 @@ async function runCommand(
 }
 
 /**
- * Whether this message makes the bot read what it missed from Teams: a group chat @mention, with
- * the switch on, a read limit above 0 and the Tenant ID the read needs. It runs whether or not Teams
- * delivered the message itself: the read covers what arrived while the bot was not listening.
+ * Whether this message makes the bot read what it missed from Teams: an @mention in a group chat or a
+ * channel thread, with the switch on, a read limit above 0 and the Tenant ID the read needs. It runs
+ * whether or not Teams delivered the message itself: the read covers what arrived while the bot was not
+ * listening (and, in a channel thread, what was written before the bot was asked).
  * Nothing here runs for a
  * command or a refused user: the caller checks those first, so `/status` and company never wait on
  * Graph. Without the Tenant ID every read would be refused, so the message is answered without one
@@ -306,7 +307,7 @@ async function runCommand(
  */
 export function shouldFillGap(config: BotConfig, kind: ConversationKind, activity: Activity): boolean {
     return (
-        kind === "groupChat" &&
+        (kind === "groupChat" || kind === "channel") &&
         Boolean(config.tenantId) &&
         config.autoFetchGroupContext &&
         config.fetchMessages > 0 &&
@@ -434,23 +435,27 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
     // installed in that chat again; where it still sends only the messages that @mention the bot, this
     // read is what brings in the rest. It is a safety net either way, for the messages that arrived
     // while the bot was off, asleep, or cut off by its tunnel.
+    // A channel thread @mention reads the thread's earlier replies and root post the same way, so the
+    // agent sees what was said before it was asked, by people and by other bots.
     // Only now, so a command or a refused message never waits on Graph, and the person sees typing first.
     let gapNote: string | undefined;
     const gapFacts: { ms?: number; added?: number; truncated?: boolean; failed?: boolean } = {};
     if (shouldFillGap(config, kind, activity)) {
         const gapStart = Date.now();
+        const place = kind === "channel" ? "thread" : "chat";
+        const placeLong = kind === "channel" ? "channel thread" : "group chat";
         try {
             const gap = await readGap(credentials, activity, config.fetchMessages);
             gapFacts.added = gap.added;
             gapFacts.truncated = gap.truncated || undefined;
-            if (gap.added) log("INFO", `Read ${gap.added} missed group chat messages from Teams`);
+            if (gap.added) log("INFO", `Read ${gap.added} missed ${placeLong} messages from Teams`);
             if (gap.truncated) {
-                gapNote = missingNote(key, "some older messages of this chat were not read (the read limit, or Teams refused).");
+                gapNote = missingNote(key, `some older messages of this ${place} were not read (the read limit, or Teams refused).`);
             }
         } catch (error) {
             gapFacts.failed = true;
-            log("WARN", "Reading missed group chat messages from Teams failed", error);
-            gapNote = missingNote(key, "reading what this chat got while the bot was away failed, so messages may be missing.");
+            log("WARN", `Reading missed ${placeLong} messages from Teams failed`, error);
+            gapNote = missingNote(key, `reading earlier messages of this ${place} from Teams failed, so messages may be missing.`);
         }
         gapFacts.ms = Date.now() - gapStart;
     }
