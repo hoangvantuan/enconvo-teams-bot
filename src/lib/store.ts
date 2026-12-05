@@ -41,6 +41,30 @@ export interface ConversationState {
     gapResumeTop?: string;
     /** The Teams id of the person the agent's open question was asked of. */
     openQuestionAskedOf?: string;
+    /**
+     * Group chats only: the HTTP status (403 or 404) Graph refused a background gap read with, before it
+     * returned anything. The app is not installed there any more, so background reads skip the chat until
+     * it sends the bot an activity again, which clears this.
+     */
+    gapReadRefused?: number;
+    /**
+     * Edits, deletes and restores made in Teams to messages the agent had already been given, waiting
+     * to be told on the next turn that continues the saved agent chat. One entry per message.
+     */
+    pendingChanges?: PendingChange[];
+}
+
+/** A change made in Teams to a message the agent had already been given. */
+export interface PendingChange {
+    /** Archive id of the changed message. */
+    messageId: number;
+    change: "edited" | "deleted" | "restored";
+    /** The archived sender name. */
+    senderName: string;
+    /** When the message was first sent (ISO). */
+    createdAt: string;
+    /** The new text of an edited or restored message. */
+    text?: string;
 }
 
 export interface ConversationInfo {
@@ -52,6 +76,17 @@ export interface ConversationInfo {
     chatId?: string;
     teamGroupId?: string;
     threadRootId?: string;
+}
+
+/** A group chat or a whole channel bound to an Enconvo Project, so the Project's Lead answers there. */
+export interface Binding {
+    kind: Kind;
+    projectId: string;
+    /** The Project's title when it was bound, for replies once the Project is gone. */
+    projectName: string;
+    /** The Teams id of the person who bound it. */
+    boundBy?: string;
+    updatedAt?: string;
 }
 
 export interface NewMessage {
@@ -188,6 +223,14 @@ CREATE TABLE IF NOT EXISTS chunks(
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS chunks_conversation ON chunks(conversation_key);
+CREATE TABLE IF NOT EXISTS bindings(
+    key TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    project_name TEXT NOT NULL,
+    bound_by TEXT,
+    updated_at TEXT
+);
 `;
 
 type Row = Record<string, SQLInputValue>;
@@ -322,6 +365,37 @@ export class Store {
         });
     }
 
+    // ---- bindings ------------------------------------------------------
+    // Kept apart from `conversations`: a channel's binding covers all its threads and must not show up
+    // as a conversation of its own in listings, history scope or the gap reads.
+
+    getBinding(key: string): Binding | undefined {
+        const row = this.db.prepare("SELECT * FROM bindings WHERE key = ?").get(key) as Row | undefined;
+        if (!row) return undefined;
+        return {
+            kind: String(row.kind) as Kind,
+            projectId: String(row.project_id),
+            projectName: String(row.project_name),
+            boundBy: (row.bound_by as string | null) ?? undefined,
+            updatedAt: (row.updated_at as string | null) ?? undefined,
+        };
+    }
+
+    setBinding(key: string, binding: { kind: Kind; projectId: string; projectName: string; boundBy?: string }): void {
+        this.db
+            .prepare(
+                `INSERT INTO bindings(key, kind, project_id, project_name, bound_by, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(key) DO UPDATE SET kind=excluded.kind, project_id=excluded.project_id,
+                    project_name=excluded.project_name, bound_by=excluded.bound_by, updated_at=excluded.updated_at`,
+            )
+            .run(key, binding.kind, binding.projectId, binding.projectName, binding.boundBy ?? null, nowIso());
+    }
+
+    /** Whether there was a binding to remove. */
+    removeBinding(key: string): boolean {
+        return Number(this.db.prepare("DELETE FROM bindings WHERE key = ?").run(key).changes) > 0;
+    }
+
     /** Imports the 1.0 conversations.json once; its context buffers are dropped. */
     importLegacy(file: string): number {
         if (!fs.existsSync(file)) return 0;
@@ -402,7 +476,8 @@ export class Store {
             const row = this.db.prepare("SELECT sender_name, chunk_id FROM messages WHERE id = ?").get(id) as Row | undefined;
             if (!row) return;
             this.db
-                .prepare("UPDATE messages SET text = ?, norm = ?, edited_at = ?, raw = COALESCE(?, raw) WHERE id = ?")
+                // Clearing the deleted mark makes a message restored in Teams (undeleteMessage) visible again.
+                .prepare("UPDATE messages SET text = ?, norm = ?, edited_at = ?, raw = COALESCE(?, raw), deleted_at = NULL WHERE id = ?")
                 .run(text, normalize(`${row.sender_name} ${text}`), nowIso(), raw === undefined ? null : JSON.stringify(raw), id);
             this.dropChunk(row.chunk_id as number | null);
         });
@@ -549,6 +624,20 @@ export class Store {
             params.push(uptoId);
         }
         return this.window(where, params, maxChars).messages;
+    }
+
+    /**
+     * Whether a person's message has already reached the agent, by the rule `recentMessages` uses:
+     * archived up to the anchor `uptoId` (the agent's `contextFromId`), or sent before it. A message
+     * from the bot, or a conversation without an anchor, answers false.
+     */
+    alreadySeen(id: number, uptoId: number | undefined): boolean {
+        if (uptoId === undefined) return false;
+        const row = this.db.prepare("SELECT from_bot, created_at FROM messages WHERE id = ?").get(id) as Row | undefined;
+        if (!row || row.from_bot) return false;
+        if (id <= uptoId) return true;
+        const anchor = this.anchorOf(uptoId);
+        return anchor !== undefined && String(row.created_at) < anchor.at;
     }
 
     /** Adds "sent before `beforeId`" by send time, falling back to archive order when it is gone. */

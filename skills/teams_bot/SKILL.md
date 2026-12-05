@@ -4,7 +4,7 @@ description: >
   Chat with Enconvo agents from Microsoft Teams: 1:1 chats, group chats and channel threads.
 metadata:
   author: hoangvantuan
-  version: "1.3.1"
+  version: "1.4.0"
 ---
 # Teams Bot archive
 
@@ -14,7 +14,9 @@ Teams sends every message of that chat, mentioned or not. Where it was not, Team
 @mention the bot, and Microsoft Graph refuses to list the chat's messages as well; install the app again in that
 chat to get them. Messages Teams could not hand over (sent while the bot was off, the machine asleep, the tunnel
 down, or before the bot was added) are read back through Microsoft Graph: each time the bot is @mentioned, and in
-the background while it runs. A message deleted in Teams loses its text and files here too.
+the background while it runs (group chats only). In a channel thread, an @mention reads that thread's earlier
+replies and root post, including messages from other bots and Workflows. A message deleted in Teams loses its
+text and files here too.
 
 ## Routes
 
@@ -42,6 +44,7 @@ the background while it runs. A message deleted in Teams loses its text and file
    conversation. Try other words if nothing fits.
 3. Read promising hits with `around_id` before concluding.
    If a group chat's archive starts after the time asked about, search again with `load_from_teams: true`.
-4. Cite the `link` of the messages you rely on. Files have a local `path` you can read, or a `url`.
+4. Cite the `link` of the messages you rely on. A file has a local `path` you can read (pasted images),
+   or only its `url`: read that with whatever tools you have, and if you cannot, say so and give the `url`.
 5. Messages from group chats and channels belong to their members: share them only where the question is
    asked by someone who could read them.

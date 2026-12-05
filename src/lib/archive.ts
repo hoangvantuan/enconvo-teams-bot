@@ -5,12 +5,14 @@
 import { NativeAPI } from "@enconvo/api";
 import fs from "fs";
 import path from "path";
-import { type BackfillDeps, fillGapsTick, gapCursorAfter, mergeGapCursor } from "./backfill.js";
+import { type BackfillDeps, fillGapsTick, GAP_START, gapCursorAfter, mergeGapCursor } from "./backfill.js";
 import { DATA_DIR, log } from "./config.js";
-import { type Credentials, downloadAttachment, getTeamChannels, readChatMessages } from "./connector.js";
+import { type Credentials, downloadAttachment, getTeamChannels, readChatMessages, readThreadMessages } from "./connector.js";
 import { type ConversationInfo, fuseRankings, isoTime, type SearchFilters, Store, type StoredFile, type StoredMessage } from "./store.js";
 import {
     type Activity,
+    type ChangeKind,
+    changeKind,
     cleanText,
     conversationKey,
     conversationKind,
@@ -22,7 +24,7 @@ import {
 
 // Enconvo's API server outlives plugin updates, and so does whatever is kept on globalThis. Bump the
 // version when Store changes so new code never reuses an instance of the old class.
-const STORE_KEY = "__enconvo_teams_bot_store_v3__";
+const STORE_KEY = "__enconvo_teams_bot_store_v5__";
 const WORKER_KEY = "__enconvo_teams_bot_worker__";
 const MAX_FILE_BYTES = 50 * 1_048_576;
 const CHUNK_MESSAGES = 10;
@@ -122,8 +124,10 @@ function safeName(name: string): string {
 
 /**
  * Keeps the files on a message:
- * - 1:1 file uploads and pasted images are downloaded;
- * - files shared in groups and channels live in SharePoint, so only their link is kept.
+ * - pasted images are downloaded (Bot Framework URLs, read with the bot token);
+ * - every other file lives in OneDrive or SharePoint, so only its name and link are kept, and the agent
+ *   reads the link with whatever tools it has. 1:1 uploads are not downloaded either: from 2027-03-01
+ *   Teams' downloadUrl needs a certificate-backed token.
  */
 async function saveAttachments(credentials: Credentials, activity: Activity, messageId: number): Promise<StoredFile[]> {
     const store = getStore();
@@ -132,13 +136,8 @@ async function saveAttachments(credentials: Credentials, activity: Activity, mes
     for (const [index, attachment] of (activity.attachments ?? []).entries()) {
         const type = attachment.contentType ?? "";
         if (type === "text/html" || type.startsWith("application/vnd.microsoft.card")) continue;
-        const content = (attachment.content ?? {}) as { downloadUrl?: string; fileType?: string };
-        const downloadUrl =
-            type === "application/vnd.microsoft.teams.file.download.info"
-                ? content.downloadUrl
-                : type.startsWith("image/")
-                  ? attachment.contentUrl
-                  : undefined;
+        const content = (attachment.content ?? {}) as { fileType?: string };
+        const downloadUrl = type.startsWith("image/") ? attachment.contentUrl : undefined;
         const name = attachment.name || `${type.startsWith("image/") ? "image" : "file"}-${index + 1}${content.fileType ? `.${content.fileType}` : ""}`;
         if (known.has(name)) continue;
         const file: Omit<StoredFile, "id"> = { messageId, name, contentType: type || undefined, url: attachment.contentUrl };
@@ -174,18 +173,36 @@ function removeFiles(paths: string[]): void {
     for (const file of paths) fs.rmSync(file, { force: true });
 }
 
-/** Applies an edit or delete made in Teams. */
-export function recordChange(activity: Activity): boolean {
-    const store = getStore();
-    if (!activity.id) return false;
+/** A change made in Teams and applied to the archive. */
+export interface AppliedChange {
+    /** The changed message: as it was before a delete, as it is now after an edit or restore. */
+    message: StoredMessage;
+    change: ChangeKind;
+    /** The new text of an edited or restored message. */
+    text?: string;
+}
+
+/**
+ * Applies an edit, delete or restore made in Teams. Answers what changed, or undefined when the
+ * message is not in the archive (or was already deleted there).
+ */
+export function recordChange(activity: Activity, store: Store = getStore()): AppliedChange | undefined {
+    const change = changeKind(activity);
+    if (!activity.id || !change) return undefined;
     const id = store.findByActivity(activity.id, conversationKey(activity)) ?? store.findByActivity(activity.id);
-    if (!id) return false;
-    if (activity.type === "messageDelete") {
+    if (!id) return undefined;
+    if (change === "deleted") {
+        // Read first: a deleted message no longer comes back from getMessages.
+        const message = store.getMessages([id])[0];
         removeFiles(store.deleteMessage(id));
-        return true;
+        return message && { message, change };
     }
-    store.editMessage(id, cleanText(activity), activity);
-    return true;
+    // A late edit of a deleted message must not bring it back: only a restore does.
+    if (change === "edited" && !store.getMessages([id])[0]) return undefined;
+    const text = cleanText(activity);
+    store.editMessage(id, text, activity);
+    const message = store.getMessages([id])[0];
+    return message && { message, change, text };
 }
 
 // ---- messages Teams did not send ---------------------------------------
@@ -206,8 +223,17 @@ async function archiveFromGraph(
     const oldestFirst = [...messages].sort((a, b) => Date.parse(a.createdDateTime) - Date.parse(b.createdDateTime));
     for (const message of oldestFirst) {
         if (store.findByActivity(message.id, info.key)) continue;
-        const activity = graphMessageToActivity(message, { id: chatId, tenantId: credentials.tenantId }, { appId: credentials.appId });
-        if (!activity) continue;
+        const read = graphMessageToActivity(message, { id: chatId, tenantId: credentials.tenantId }, { appId: credentials.appId });
+        if (!read) continue;
+        // A channel thread's message is kept under the thread's key, as a channel message.
+        const activity: Activity =
+            info.kind === "channel"
+                ? {
+                      ...read,
+                      conversation: { ...read.conversation, id: info.key, conversationType: "channel" },
+                      channelData: { channel: { id: chatId }, team: { aadGroupId: info.teamGroupId } },
+                  }
+                : read;
         await recordIncoming(credentials, activity);
         added++;
         if (mentionsBot(activity)) mentions++;
@@ -235,6 +261,7 @@ export async function fillChatGap(
     limit: number,
 ): Promise<{ added: number; truncated: boolean }> {
     const info = conversationInfo(activity);
+    if (info.kind === "channel" && limit > 0) return fillThreadGap(credentials, activity, info, limit);
     if (info.kind !== "groupChat" || limit <= 0) return { added: 0, truncated: false };
     const store = getStore();
     const previous = store.getState(info.key);
@@ -267,6 +294,50 @@ export async function fillChatGap(
     // stretch, while this read was running.
     store.updateState(info.key, (state) => ({ ...state, ...mergeGapCursor(state, cursor) }), "groupChat");
     return { added: archived.added, truncated };
+}
+
+/**
+ * Reads a channel thread's earlier messages through Graph on an @mention: its replies newest first, back to
+ * the thread's watermark (or the newest message from a person already archived), and its root post when
+ * not archived yet, `limit` messages at most. Channels have no background read, so unlike a group chat the
+ * watermark moves up to the @mention after any read that was not `incomplete`, one the limit cut short
+ * included: otherwise every @mention would read the same newest replies again and never reach the older
+ * ones. The agent is told once that older messages were not read, and can search the archive. An
+ * `incomplete` read leaves the watermark where it was (on a first read: the boundary it aimed at).
+ */
+async function fillThreadGap(
+    credentials: Credentials,
+    activity: Activity,
+    info: ConversationInfo,
+    limit: number,
+): Promise<{ added: number; truncated: boolean }> {
+    const rootId = info.threadRootId;
+    if (!rootId || rootId === activity.id) return { added: 0, truncated: false };
+    const store = getStore();
+    let teamGroupId = store.getConversationInfo(info.key)?.teamGroupId ?? info.teamGroupId;
+    const teamId = activity.channelData?.team?.id;
+    if (!teamGroupId && teamId && activity.serviceUrl) {
+        teamGroupId = (await getTeamChannels(credentials, activity.serviceUrl, teamId)).aadGroupId;
+    }
+    if (!teamGroupId) throw new Error("the team's Microsoft 365 group id is unknown, so the thread cannot be read from Teams");
+    const channelId = info.chatId ?? info.key.split(";")[0];
+    const stopAt = store.getState(info.key).gapFilledUntil ?? store.newestFromPeopleAt(info.key, activity.id);
+    const read = await readThreadMessages(
+        credentials,
+        { teamGroupId, channelId, rootId },
+        { limit, stopAt, includeRoot: !store.findByActivity(rootId, info.key) },
+    );
+    const archived = await archiveFromGraph(
+        credentials,
+        { ...info, teamGroupId },
+        read.messages.filter((m) => m.id !== activity.id),
+    );
+    // An incomplete read keeps aiming at the same boundary. A thread read for the first time records the
+    // boundary it aimed at: otherwise the next @mention would stop at the replies this read archived and
+    // never reach the older replies or the root it could not read.
+    const cursor = { gapFilledUntil: read.incomplete ? (stopAt ?? GAP_START) : isoTime(activity.timestamp) };
+    store.updateState(info.key, (state) => ({ ...state, ...mergeGapCursor(state, cursor) }), "channel");
+    return { added: archived.added, truncated: read.more || read.incomplete };
 }
 
 /**

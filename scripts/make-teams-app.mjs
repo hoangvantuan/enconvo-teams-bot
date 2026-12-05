@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Builds the Teams app package (manifest.json + icons in one .zip) to upload in Teams.
-// Usage: node scripts/make-teams-app.mjs --app-id <App ID> [--name "Kim"] [--developer "My Company"] [--app-version 1.2.0] [--no-rsc]
+// Usage: node scripts/make-teams-app.mjs --app-id <App ID> [--name "Echo"] [--developer "My Company"] [--app-version 1.2.0] [--no-rsc]
 // Teams updates an installed app only when the new package has a higher version: pass --app-version
 // above the installed one (default: this plugin's version).
 import { execFileSync } from "node:child_process";

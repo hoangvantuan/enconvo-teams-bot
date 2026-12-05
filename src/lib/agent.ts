@@ -1,7 +1,8 @@
-import { NativeAPI } from "@enconvo/api";
 import { getStore } from "./archive.js";
 import { log } from "./config.js";
 import { shortError } from "./events.js";
+import { createProjectChat } from "./projects.js";
+import { callRoute as callAnyRoute } from "./routes.js";
 import type { ConversationState, Kind, Store } from "./store.js";
 import type { AgentOption } from "./teams.js";
 
@@ -34,7 +35,7 @@ export type NewChatReason =
     | "new"
     /** The saved chat was quiet longer than the idle setting. */
     | "idle"
-    /** `/agent`, or a chat saved for another agent. */
+    /** `/agent`, a chat saved for another agent, or a chat saved in another Project (bind, unbind). */
     | "agentChanged"
     /** Enconvo no longer has the saved chat. */
     | "chatGone";
@@ -46,6 +47,8 @@ export type NewChatReason =
 export interface FlowState extends ConversationState {
     /** How the last chat ended, when that decides what the next one is told. */
     closedChatReason?: "new" | "chatGone";
+    /** The Enconvo Project the saved chat was opened in; undefined for a chat outside any Project. */
+    projectId?: string;
 }
 
 let storeProvider: (() => Store) | undefined;
@@ -99,27 +102,10 @@ export function chooseAgent(key: string, agent: string | undefined): void {
     }));
 }
 
-/** Sends one Local API call and answers its body; tests replace it. */
-export type AgentRouteCaller = (route: string, params: Record<string, unknown>) => Promise<unknown>;
+export { type AgentRouteCaller, setAgentRouteCaller } from "./routes.js";
 
-const defaultRouteCaller: AgentRouteCaller = async (route, params) => {
-    const response = await NativeAPI.localApi(route, params as never);
-    const body = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
-    if (!response.ok) {
-        throw new Error(`${route} failed: ${body.error || body.message || `HTTP ${response.status}`}`);
-    }
-    return body;
-};
-
-let routeCaller: AgentRouteCaller = defaultRouteCaller;
-
-/** Replaces the Enconvo routes in tests; undefined goes back to the real ones. */
-export function setAgentRouteCaller(caller: AgentRouteCaller | undefined): void {
-    routeCaller = caller ?? defaultRouteCaller;
-}
-
-async function callRoute<T = CallResult>(route: string, params: Record<string, unknown>): Promise<T> {
-    return (await routeCaller(route, params)) as T;
+function callRoute<T = CallResult>(route: string, params: Record<string, unknown>): Promise<T> {
+    return callAnyRoute<T>(route, params);
 }
 
 /** The agents Enconvo offers, limited to the allowed ones when that list is set. */
@@ -132,10 +118,10 @@ export async function listAgents(allowed: string[]): Promise<AgentOption[]> {
 }
 
 function formatQuestion(question: AgentQuestion): { text: string; options: string[] } {
-    const prompt = question.text || question.question || question.title || "Agent đang hỏi bạn một câu.";
+    const prompt = question.text || question.question || question.title || "The agent has a question for you.";
     const options = (question.options ?? []).map((o) => o.value || o.label || o.title || "").filter(Boolean);
     const labels = (question.options ?? []).map((o, i) => `${i + 1}. ${o.label || o.title || o.value}`);
-    const text = labels.length ? `❓ ${prompt}\n\n${labels.join("\n")}\n\nTrả lời bằng số thứ tự hoặc bằng lời.` : `❓ ${prompt}`;
+    const text = labels.length ? `❓ ${prompt}\n\n${labels.join("\n")}\n\nAnswer with the option number or in your own words.` : `❓ ${prompt}`;
     return { text, options };
 }
 
@@ -164,11 +150,18 @@ export interface SessionPlan {
  * Whether one message continues the saved agent chat or opens a new one, and why. A new chat is
  * given the earlier messages back unless the user asked for a clean start with `/new`.
  */
-export function planSession(state: FlowState, agent: string, idleHours: number, now = Date.now()): SessionPlan {
+export function planSession(
+    state: FlowState,
+    agent: string,
+    idleHours: number,
+    now = Date.now(),
+    projectId?: string,
+): SessionPlan {
     const idleMs = idleHours > 0 ? idleHours * 3_600_000 : 0;
     const lastActive = state.lastActiveAt ? Date.parse(state.lastActiveAt) : NaN;
     if (state.sessionId) {
-        if (state.agent !== agent) return { reason: "agentChanged", recap: true };
+        // Binding, unbinding or rebinding the conversation moves it to another Project: like a new agent.
+        if (state.agent !== agent || state.projectId !== projectId) return { reason: "agentChanged", recap: true };
         if (idleMs && Number.isFinite(lastActive) && now - lastActive > idleMs) return { reason: "idle", recap: true };
         return { sessionId: state.sessionId, recap: false };
     }
@@ -183,6 +176,8 @@ export function planSession(state: FlowState, agent: string, idleHours: number, 
 /** What one Teams message is, as far as how it reaches the agent goes. */
 export interface TurnFacts {
     agent: string;
+    /** The Project the conversation is bound to; undefined when it is not bound. */
+    projectId?: string;
     idleHours: number;
     /** The sender's own words without the bot mention; empty for a bare @mention. */
     text: string;
@@ -221,7 +216,7 @@ export function onlyNumber(text: string): number | undefined {
  * from someone other than the person asked still reaches the agent, with a note saying so.
  */
 export function planTurn(state: FlowState, facts: TurnFacts): TurnPlan {
-    const plan: TurnPlan = { ...planSession(state, facts.agent, facts.idleHours, facts.now) };
+    const plan: TurnPlan = { ...planSession(state, facts.agent, facts.idleHours, facts.now, facts.projectId) };
     if (!plan.sessionId) return plan;
     const asked = state.openQuestionAskedOf;
     if (state.openQuestionId && asked && facts.senderId && asked !== facts.senderId) {
@@ -243,6 +238,8 @@ export function planTurn(state: FlowState, facts: TurnFacts): TurnPlan {
 export interface TurnInput {
     key: string;
     agent: string;
+    /** The Project a new chat opens in, with `agent` its Lead; undefined when the conversation is not bound. */
+    projectId?: string;
     /** The message as the agent should read it: senders, what it has not seen, the recap. */
     prompt: string;
     /** The sender's own words, used to answer an open question. */
@@ -294,6 +291,15 @@ async function sendTurn(plan: TurnPlan, prompt: string, input: TurnInput): Promi
     if (input.files.length) params.context_files = input.files;
     if (plan.sessionId) {
         params.sessionId = plan.sessionId;
+    } else if (input.projectId) {
+        // `agent/call` would open its chat outside the Project, so the chat is made first, inside it.
+        // `agent/call` applies `instructions` only to a chat it creates: they go first in the message.
+        params.sessionId = await createProjectChat({
+            leadKey: input.agent,
+            projectId: input.projectId,
+            title: input.title.slice(0, 80),
+        });
+        params.message = `[Standing instructions for this chat]\n${input.instructions}\n[END standing instructions]\n\n${prompt}`;
     } else {
         params.agentId = input.agent;
         params.title = input.title.slice(0, 80);
@@ -307,6 +313,7 @@ export async function runTurn(input: TurnInput, retried = false): Promise<string
     const state = getConversation(input.key);
     const plan = planTurn(state, {
         agent: input.agent,
+        projectId: input.projectId,
         idleHours: input.idleHours,
         text: input.text,
         hasFiles: input.hasFiles,
@@ -346,13 +353,13 @@ export async function runTurn(input: TurnInput, retried = false): Promise<string
         reply = [result.answer, text].filter(Boolean).join("\n\n");
     } else if (result.status === "failed" || result.status === "stopped") {
         outcome = result.status;
-        reply = `⚠️ Agent ${result.status === "failed" ? "gặp lỗi" : "đã dừng"}: ${result.error || result.note || "không rõ lý do"}`;
+        reply = `⚠️ The agent ${result.status === "failed" ? "failed" : "stopped"}: ${result.error || result.note || "no reason given"}`;
     } else if (result.status === "running" || result.status === "queued") {
         outcome = "timeout";
-        reply = "⏳ Agent vẫn đang làm sau 30 phút. Mở chat trong Enconvo để xem tiếp.";
+        reply = "⏳ The agent is still working after 30 minutes. Open the chat in Enconvo to follow it.";
     } else {
         outcome = result.answer?.trim() ? "answered" : "empty";
-        reply = result.answer?.trim() || "(Agent không trả lời gì.)";
+        reply = result.answer?.trim() || "(The agent gave no answer.)";
     }
     try {
         input.report?.({
@@ -373,6 +380,7 @@ export async function runTurn(input: TurnInput, retried = false): Promise<string
         ...current,
         sessionId: result.sessionId,
         agent: input.agent,
+        projectId: input.projectId,
         lastActiveAt: new Date().toISOString(),
         openQuestionId,
         openQuestionOptions,

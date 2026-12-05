@@ -1,50 +1,53 @@
-# Phát triển
+# Development
 
-## Cấu trúc
+## Layout
 
 ```
 src/
-  teams_bot.ts            Lệnh "Start Teams Bot" (gọi route teams_bot/start)
-  stop_teams_bot.ts       Lệnh "Stop Teams Bot"
-  api/                    Local API routes: teams_bot/<tên file>
+  teams_bot.ts            "Start Teams Bot" command (calls route teams_bot/start)
+  stop_teams_bot.ts       "Stop Teams Bot" command
+  api/                    Local API routes: teams_bot/<file name>
     start.ts  stop.ts  status.ts
-    history.ts       teams_bot/history: tìm trong kho của MỘT cuộc trò chuyện, tải thêm tin cũ từ Teams
-    conversations.ts teams_bot/conversations: liệt kê các cuộc trò chuyện đã lưu
-    on_api_server_started.ts   Hook khởi động: bật lại bot nếu trước đó đang bật
+    history.ts       teams_bot/history: search the archive of ONE conversation, load older messages from Teams
+    conversations.ts teams_bot/conversations: list the archived conversations
+    on_api_server_started.ts   Startup hook: turns the bot back on if it was on
   lib/
-    teams.ts         Đọc activity của Teams: loại chat, @mention, làm sạch chữ, lệnh /…, ghép prompt. Không gọi mạng; có kiểm thử
-    server.ts        HTTP listener POST /api/messages, xử lý từng tin, hàng đợi theo cuộc trò chuyện
-    agent.ts         Gọi agent/call, giữ chat theo cuộc trò chuyện, chọn agent
-    store.ts         Kho tin SQLite (node:sqlite): tin, file, FTS5, đoạn và embedding, thời hạn lưu (có test)
-    archive.ts       Nối kho với Teams và Enconvo: lưu tin và file, sửa/xóa, embedding chạy nền, tìm kiếm, đọc bù khi @mention
-    backfill.ts      Đọc bù tin group chat Teams không gửi tới: lúc bot khởi động, sau khi máy ngủ dậy, và phần còn thiếu của khoảng trống dài hơn một lần đọc (có test)
-    auth.ts          Kiểm tra JWT của Bot Framework và Entra ID (thư viện jose)
-    connector.ts     Lấy token của bot và gửi tin hoặc "đang gõ" về Teams
-    config.ts        Đọc Settings, ghi log
-    events.ts        Ghi nhật ký đo lường events.jsonl: từng lượt trả lời, lệnh, lần tìm lịch sử, reaction (có test)
-    tunnel.ts        SSH ngược (không bắt buộc)
-    public-check.ts  Kiểm tra Public URL tới đúng bot đang chạy
-test/                Kiểm thử: teams, store, backfill, flow (chạy handleMessage thật), history, config, connector, events
-teams-app/           Mẫu gói ứng dụng Teams (manifest và icon)
-scripts/make-teams-app.mjs  Tạo gói ứng dụng Teams (.zip)
-.github/workflows/release.yml  CI: build và tạo release khi có commit vào main
+    teams.ts         Reads Teams activities: kind of chat, @mentions, text cleanup, /commands, prompt building. No network; tested
+    server.ts        HTTP listener POST /api/messages, per-message handling, per-conversation queue
+    agent.ts         Calls agent/call, keeps a chat per conversation, picks the agent
+    projects.ts      Enconvo Projects and their Leads, for /project
+    routes.ts        Calls other Enconvo routes (test seam)
+    store.ts         SQLite archive (node:sqlite): messages, files, FTS5, chunks and embeddings, retention (tested)
+    archive.ts       Joins the archive to Teams and Enconvo: stores messages and files, edits/deletes, background embeddings, search, backfill on @mention
+    backfill.ts      Backfills group chat messages Teams did not deliver: at startup, after the computer wakes, and the rest of gaps longer than one read (tested)
+    auth.ts          Verifies Bot Framework and Entra ID JWTs (jose library)
+    connector.ts     Gets the bot's token and sends messages or "typing" to Teams
+    config.ts        Reads Settings, writes the log
+    events.ts        Writes the measurement log events.jsonl: turns, commands, history searches, reactions, edits and deletes (tested)
+    tunnel.ts        Reverse SSH (optional)
+    public-check.ts  Checks that Public URL reaches the bot that is running
+test/                Tests: teams, store, backfill, flow (runs the real handleMessage), history, config, connector, events
+teams-app/           Teams app package template (manifest and icons)
+scripts/make-teams-app.mjs  Builds the Teams app package (.zip)
+skills/teams_bot/    Skill that tells agents how to use the archive
+.github/workflows/release.yml  CI: builds and releases on every commit to main
 ```
 
-Mỗi lệnh và mỗi route Enconvo chạy trong một Worker riêng. Riêng listener HTTP cần sống lâu, nên nó chạy trong tiến trình Local API server của Enconvo. Trạng thái của listener được giữ trên `globalThis`, để các route (`start`, `stop`, `status`) cùng thấy một listener dù mỗi route được bundle riêng.
+Each Enconvo command and route runs in its own Worker. The HTTP listener must live long, so it runs inside Enconvo's Local API server process. Its state is kept on `globalThis`, so the routes (`start`, `stop`, `status`) see the same listener although each route is bundled separately.
 
-## Lệnh
+## Commands
 
 ```sh
 npm install
-npm test             # kiểm thử (node:test qua tsx)
+npm test             # tests (node:test through tsx)
 npm run typecheck    # tsc --noEmit
-npm run build        # build và cài vào Enconvo đang chạy trên máy này
-npm run dev          # build lại mỗi khi lưu file
-npm run validate     # kiểm tra theo quy tắc của plugin store
-npm run teams-app -- --app-id <App ID> --name "Tên bot"
+npm run build        # builds and installs into the Enconvo running on this machine
+npm run dev          # rebuilds on every save
+npm run validate     # checks against the plugin store rules
+npm run teams-app -- --app-id <App ID> --name "Bot name"
 ```
 
-Sau khi build lại, chạy **Start Teams Bot** (hoặc gọi route `teams_bot/start`) để listener nạp mã mới.
+`npm test` does not typecheck; run both. After a rebuild, run **Start Teams Bot** (or call route `teams_bot/start`) so the listener loads the new code.
 
 ## Routes
 
@@ -53,57 +56,58 @@ curl -X POST http://localhost:54535/api/teams_bot/status -H 'Content-Type: appli
 curl -X POST http://localhost:54535/api/teams_bot/start  -H 'Content-Type: application/json' -d '{}'
 curl -X POST http://localhost:54535/api/teams_bot/stop   -H 'Content-Type: application/json' -d '{}'
 curl -X POST http://localhost:54535/api/teams_bot/history -H 'Content-Type: application/json' \
-  -d '{"query":"họp dự án","conversation":"19:abc@thread.v2"}'
+  -d '{"query":"project meeting","conversation":"19:abc@thread.v2"}'
 curl -X POST http://localhost:54535/api/teams_bot/conversations -H 'Content-Type: application/json' -d '{}'
 ```
 
-`history` bắt buộc có `conversation`: key của một cuộc trò chuyện (lấy ở `teams_bot/conversations`), chat id, hoặc một phần tên khớp đúng một cuộc trò chuyện. Thiếu tham số, hoặc tên khớp nhiều cuộc trò chuyện, thì route trả `mode: "refused"` kèm `note` và không tìm gì.
+`history` requires `conversation`: a conversation key (from `teams_bot/conversations`), a chat ID, or part of a name matching exactly one conversation. Without it, or when the name matches several conversations, the route returns `mode: "refused"` with a `note` and searches nothing.
 
-`status` trả về `running`, `listening`, `instanceId`, `lastActivityAt`, `lastError`, `messagesHandled`, `tunnel`, `defaultAgent`, `publicCheck`.
+`status` returns `running`, `listening`, `instanceId`, `lastActivityAt`, `lastError`, `messagesHandled`, `tunnel`, `defaultAgent`, `publicCheck`.
 
-Log nằm ở `~/.cache/enconvo/logs/teams_bot.log`. Kho tin (tin, file, liên kết cuộc trò chuyện với chat agent) nằm ở `~/.config/enconvo/teams_bot/teams.db`; xem nhanh bằng `sqlite3 teams.db 'select count(*) from messages'`. Bản 1.0 lưu ở `conversations.json`; lần chạy đầu của 1.1 tự chuyển sang `teams.db` và đổi tên file cũ thành `conversations.json.migrated`.
+The log is at `~/.cache/enconvo/logs/teams_bot.log`. The archive (messages, files, links between conversations and agent chats) is at `~/.config/enconvo/teams_bot/teams.db`; peek with `sqlite3 teams.db 'select count(*) from messages'`. Version 1.0 stored `conversations.json`; the first run of 1.1 moves it into `teams.db` and renames the old file to `conversations.json.migrated`.
 
-## Nhật ký đo lường
+## Measurement log
 
-Bot ghi mỗi việc nó làm thành một dòng JSON trong `~/.config/enconvo/teams_bot/events.jsonl`, để sau một thời gian chạy thì đo được bot trả lời nhanh hay chậm, lỗi ở đâu, đưa gì cho agent và người dùng phản ứng ra sao. File **không chứa nội dung tin nhắn**: nội dung nằm trong `teams.db`, và mỗi dòng trỏ tới đó bằng key cuộc trò chuyện và id tin. Quá 20 MB thì file được đổi tên thành `events.jsonl.1` (thay bản cũ hơn) và bắt đầu file mới. Ghi lỗi thì bỏ qua, không làm hỏng lượt trả lời. Hai tiến trình cùng vượt 20 MB một lúc có thể làm mất bản `.1` cũ; hiếm và chấp nhận được. Khi chạy `node --test`, bot không ghi vào file thật nếu test quên trỏ sang file tạm.
+The bot writes each thing it does as one JSON line in `~/.config/enconvo/teams_bot/events.jsonl`, so after a while you can measure how fast it answers, where it fails, what it gives the agent and how people react. The file **holds no message text**: text lives in `teams.db`, and each line points there by conversation key and message ID. Past 20 MB the file is renamed to `events.jsonl.1` (replacing the older one) and a new file starts. Write errors are ignored and never break a turn. Two processes crossing 20 MB at the same moment may lose the old `.1`; rare and acceptable. Under `node --test`, the bot does not write to the real file even if a test forgets to point it at a temp file.
 
-| `type` | Khi nào | Trường chính |
+| `type` | When | Main fields |
 |---|---|---|
-| `turn` | Mỗi tin bot trả lời bằng agent | `conversation`, `kind`, `message_id` (id trong `teams.db`), `agent`, `outcome` (`answered` · `question` · `failed` · `stopped` · `timeout` · `empty` · `error`), `error` (cắt 300 ký tự), `reply_failed` và `reply_error` (gửi câu trả lời về Teams lỗi: người dùng không thấy gì), `ms_total`, `ms_gap` (đọc bù), `ms_agent`, `chat` (`continued` · `new`), `new_chat_reason`, `recap_messages` (số tin của chat cũ đưa lại cho chat mới), `retried_new_chat`, `answered_question`, `unseen`, `skipped`, `gap_added`, `gap_truncated`, `gap_failed`, `notes`, `prompt_chars` (0 khi tin chỉ gửi giá trị của lựa chọn), `files`, `reply_chars` |
-| `command` | Mỗi lệnh `/…` | `name`, `ok`, `reply_failed`, `ms_total` |
-| `history` | Mỗi lần agent gọi `teams_bot/history` | `conversation`, `mode` (`error` khi tìm lỗi, kèm `error`), `query` (agent viết, cắt 200 ký tự), `around`, `load_from_teams`, `results`, `ms_total` |
-| `reaction` | Ai đó thêm hoặc bỏ reaction | `message_activity_id` (cột `activity_id` trong `teams.db`), `added`, `removed`, `user_id` |
+| `turn` | Each message the bot answers with an agent | `conversation`, `kind`, `message_id` (ID in `teams.db`), `agent`, `outcome` (`answered` · `question` · `failed` · `stopped` · `timeout` · `empty` · `error`), `error` (cut to 300 characters), `reply_failed` and `reply_error` (sending the answer to Teams failed: the user saw nothing), `ms_total`, `ms_gap` (backfill), `ms_agent`, `chat` (`continued` · `new`), `new_chat_reason`, `recap_messages` (old-chat messages given to the new chat), `retried_new_chat`, `answered_question`, `unseen`, `skipped`, `gap_added`, `gap_truncated`, `gap_failed`, `notes`, `prompt_chars` (0 when the message only sends a choice's value), `files`, `reply_chars` |
+| `command` | Each `/…` command | `name`, `ok`, `reply_failed`, `ms_total` |
+| `history` | Each time an agent calls `teams_bot/history` | `conversation`, `mode` (`error` when the search failed, with `error`), `query` (written by the agent, cut to 200 characters), `around`, `load_from_teams`, `results`, `ms_total` |
+| `reaction` | Someone adds or removes a reaction | `message_activity_id` (column `activity_id` in `teams.db`), `added`, `removed`, `user_id` |
+| `change` | Teams sends a `messageUpdate` or `messageDelete` | `conversation`, `kind`, `change` (`edited` · `deleted` · `restored`), `message_id` (ID in `teams.db`, when archived), `in_archive` (the change was applied to an archived message; false when the message is not archived or was already deleted), `queued` (the agent had already been given the message, so its next continued turn gets a `[Note: …]` line; see [conversations.md](conversations.md#archive-and-search)) |
 
-Ví dụ, độ trễ trung vị và số lượt lỗi theo ngày (cần `jq`; `at` là giờ UTC, nên một ngày ở đây bắt đầu lúc 7 giờ sáng giờ Việt Nam):
+For example, median latency and failed turns per day (needs `jq`; `at` is in UTC, so days here start at midnight UTC):
 
 ```sh
 jq -s 'map(select(.type=="turn")) | group_by(.at[0:10]) | map({day: .[0].at[0:10], turns: length, errors: map(select(.outcome=="error" or .outcome=="failed")) | length, median_ms: (map(.ms_total) | sort | .[length/2|floor])})' ~/.config/enconvo/teams_bot/events.jsonl
 ```
 
-Reaction trên câu trả lời của bot: nối `message_activity_id` với `messages.activity_id` có `from_bot = 1` trong `teams.db`.
+Reactions to the bot's answers: join `message_activity_id` to `messages.activity_id` with `from_bot = 1` in `teams.db`.
 
-`node:sqlite` được nạp bằng `process.getBuiltinModule` vì bộ đóng gói của Enconvo đổi `node:sqlite` thành `sqlite`. Chạy test bằng Node 22.13 trở lên (Node của Enconvo đã đủ).
+`node:sqlite` is loaded with `process.getBuiltinModule` because Enconvo's bundler rewrites `node:sqlite` to `sqlite`. Run the tests with Node 22.13 or later (Enconvo's Node is recent enough).
 
-## Kiểm thử trọn luồng không cần Teams
+## End-to-end testing without Teams
 
-`server.ts` có `setTransport()`, dùng để thay phần gửi tin về Teams, và `handleMessage()` được export. Một route tạm (không commit) có thể gọi `handleMessage(config, activity)` với activity giả rồi gom các câu trả lời. Cách này kiểm tra được lệnh `/…`, quyền người dùng, @mention, ngữ cảnh chờ và lời gọi agent thật, mà không cần App Secret. Bản 1.0.0 đã được thử theo cách này.
+`server.ts` has `setTransport()`, which replaces sending messages to Teams, and exports `handleMessage()`. A temporary route (not committed) can call `handleMessage(config, activity)` with a fake activity and collect the replies. This checks `/…` commands, user permissions, @mentions, pending context and real agent calls without an App Secret.
 
-Từ 1.3.0, bộ kiểm thử dùng thêm các seam cùng kiểu, mặc định vô hiệu nên không đổi hành vi thật: `setDeps()` (thay chỗ lưu tin và `fillChatGap`), `setStoreProvider()` (kho SQLite ở thư mục tạm), `setAgentRouteCaller()` (thay route `agent/call`). Nhờ vậy `test/flow.test.ts` chạy `handleMessage` thật cho cả luồng: câu hỏi mở, recap, đọc bù, rào prompt. Phần đọc Graph thay được bằng cách gán `globalThis.fetch` bằng hàm giả trong test (dùng ở `test/store.test.ts`, `test/backfill.test.ts`, `test/connector.test.ts`).
+The test suite uses more seams of the same kind, disabled by default so real behaviour does not change: `setDeps()` (replaces message storage and `fillChatGap`), `setStoreProvider()` (a SQLite archive in a temp folder), `setAgentRouteCaller()` (replaces Enconvo routes: `agent/call` and the three Project routes in `src/lib/projects.ts`; the seam lives in `src/lib/routes.ts`), and `setEventsFile()` (points the measurement log at a temp file; tests that write events must call it). With them, `test/flow.test.ts` runs the real `handleMessage` (and `handleChange` for edits and deletes) through whole flows: open questions, recaps, backfill, prompt fences, change notes. Graph reads are replaced by assigning a fake `globalThis.fetch` in the test (used in `test/store.test.ts`, `test/backfill.test.ts`, `test/connector.test.ts`).
 
-## Phát hành
+## Releases
 
-Phát hành chạy tự động bằng GitHub Actions (`.github/workflows/release.yml`) mỗi khi có commit hoặc PR được merge vào `main`:
+GitHub Actions (`.github/workflows/release.yml`) releases automatically whenever a commit or PR is merged into `main`:
 
-1. Chạy `npm ci`, `npm run typecheck`, `npm test`.
-2. Build với một `HOME` riêng trong máy CI, rồi `npm run validate`.
-3. Nén thư mục vừa build thành `teams_bot-<version>.zip` và đính kèm vào lần chạy (mục *Artifacts*).
-4. Nếu chưa có release `v<version>`: tạo tag và release đó, kèm file zip, nội dung lấy từ mục `## <version>` trong `CHANGELOG.md`. Nếu release đã có: chỉ build, không tạo gì thêm.
+1. Runs `npm ci`, `npm run typecheck`, `npm test`.
+2. Builds with a separate `HOME` on the CI machine, then `npm run validate`.
+3. Zips the build into `teams_bot-<version>.zip` and attaches it to the run (*Artifacts*).
+4. If release `v<version>` does not exist yet: creates the tag and the release with the zip, with notes taken from the `## <version>` section of `CHANGELOG.md`. If it exists: only builds.
 
-Vì vậy, muốn ra bản mới thì:
+To ship a new version:
 
-1. Tăng `version` trong `package.json` và ghi mục `## <version> — <ngày>` trong `CHANGELOG.md`.
-2. Merge vào `main`. Xem kết quả ở tab **Actions** và **Releases** trên GitHub.
-3. Cập nhật một máy đang chạy: tải `teams_bot-<version>.zip` từ release, chạy `enconvo plugin install teams_bot-<version>.zip`, rồi chạy **Stop Teams Bot** và **Start Teams Bot**.
-4. Nếu gói ứng dụng Teams cần đổi (quyền, tên, icon): tạo gói mới và tải lên dạng **Update** ([azure-setup.md §5](azure-setup.md#5-cài-bot-vào-teams)). Gói `.zip` không commit vào git.
+1. Bump `version` in `package.json` and `skills/teams_bot/SKILL.md`, and add a `## <version> — <date>` section to `CHANGELOG.md`.
+2. Merge into `main`. Watch the **Actions** and **Releases** tabs on GitHub.
+3. Update a running machine: download `teams_bot-<version>.zip` from the release, run `enconvo plugin install teams_bot-<version>.zip`, then **Stop Teams Bot** and **Start Teams Bot**.
+4. If the Teams app package must change (permissions, name, icons): build a new package and upload it as an **Update** ([azure-setup.md §5](azure-setup.md#5-install-the-bot-in-teams)). Never commit the package `.zip`.
 
-Có thể chạy lại workflow bằng tay ở tab **Actions** (*Run workflow*). Build tay trên máy vẫn dùng được: `npm run build`, rồi `cd ~/.config/enconvo/extension && zip -qr teams_bot-<version>.zip teams_bot`.
+The workflow can be rerun by hand from the **Actions** tab (*Run workflow*). A local build still works: `npm run build`, then `cd ~/.config/enconvo/extension && zip -qr teams_bot-<version>.zip teams_bot`.

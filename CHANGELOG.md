@@ -1,60 +1,72 @@
 # Changelog
 
+## 1.4.0 — 2026-12-05
+
+- **Bind a group chat or channel to an Enconvo Project:** `/project` lists Projects, `/project <number or name>` binds the group chat, or the whole channel (every thread), so the Project's Lead answers there, and `/project off` unbinds. The Lead must be in **Allowed agents**; `/status` shows a **Project** line. See `docs/conversations.md`.
+- **Files are handed over as links only:** files posted in 1:1 chats are no longer downloaded (Teams' `downloadUrl` needs a certificate-backed token from 2027-03-01). Like group chat and channel files, they reach the agent as name and link, with a note telling the agent to read the link with whatever tools it has, and to say so and give the link when it cannot. Pasted images are still downloaded.
+- **Channel threads are read on @mention:** when the bot is @mentioned in a channel thread, it reads that thread through Microsoft Graph (up to **Messages to fetch from Teams**), so the agent sees replies sent before the bot was installed, while the computer was off, and from other bots and Workflows. Only that thread is read; there is no background read for channels.
+- **Adaptive Cards, code snippets and forwarded messages** add their text to the message as plain lines (`[Card: …]`, `[Code snippet: name (language)]`, `[Forwarded from X: …]`), so they are searchable and reach the agent.
+- **Edits and deletes reach the agent:** a message edited, deleted or restored in Teams after the agent saw it adds a `[Note: …]` line to the next continued turn. The agent chat itself is never edited.
+- **Backfill skips groups that removed the app:** a group where Graph answers 403 or 404 on the first page is logged once and skipped by background backfill, even after a restart, until the group sends the bot an activity again.
+- **Clearer retention settings:** **Keep messages** and **Keep files** say that cleanup deletes only from the plugin's archive (agent chats and Memory in Enconvo stay), and that files other than images are kept as links only.
+- **English throughout:** the bot's replies in Teams (`/help`, `/status`, `/agents`, `/project`, errors and questions) are now in English, and so are the README, `docs/` and this changelog.
+- Tests run with a throwaway HOME, so they never touch the real `teams.db` or log.
+
 ## 1.3.1 — 2026-12-04
 
-- **Nhật ký đo lường `events.jsonl`** (cạnh `teams.db`): mỗi lượt trả lời ghi một dòng gồm thời gian (tổng, đọc bù, agent), kết quả hoặc lỗi kèm lý do, chat tiếp tục hay mở mới và vì sao, có tóm tắt chat cũ không, số tin chưa thấy và số tin không vừa prompt, kết quả đọc bù, số dòng ghi chú, độ dài prompt và câu trả lời. Lệnh `/…`, mỗi lần agent gọi `teams_bot/history` và reaction cũng được ghi. File không chứa nội dung tin nhắn; quá 20 MB thì xoay vòng sang `events.jsonl.1`. Xem `docs/development.md`.
-- Lượt trả lời mà gửi về Teams bị lỗi vẫn được ghi, đánh dấu `reply_failed`, để đếm được những lần người dùng không nhận được gì.
-- **Reaction không còn bị bỏ qua:** reaction thêm hay bỏ trên một tin (kể cả câu trả lời của bot) được ghi vào nhật ký đo lường, thay cho dòng "Ignored a messageReaction activity" trong log.
+- **Measurement log `events.jsonl`** (next to `teams.db`): each answered turn writes one line with timings (total, backfill, agent), the outcome or error with its reason, whether the chat continued or a new one opened and why, whether an old-chat recap was given, the number of unseen messages and of those that did not fit in the prompt, the backfill result, the number of notes, and the prompt and answer lengths. `/…` commands, each agent call to `teams_bot/history` and reactions are logged too. The file holds no message text; past 20 MB it rotates to `events.jsonl.1`. See `docs/development.md`.
+- Turns whose answer failed to reach Teams are still logged, marked `reply_failed`, so you can count the times a user got nothing.
+- **Reactions are no longer ignored:** reactions added to or removed from a message (including the bot's answers) go to the measurement log, replacing the "Ignored a messageReaction activity" log line.
 
 ## 1.3.0 — 2026-12-04
 
-- **Group chat: Teams gửi cả tin không @mention.** Gói đã khai báo `ChatMessage.Read.Chat` từ trước; điều còn thiếu là app phải được cài lại (hoặc gỡ rồi thêm lại) trong đúng nhóm và chủ nhóm đồng ý quyền, đúng điều kiện Microsoft nêu. Sau khi tạo lại app ngày 2026-12-04, tin không @mention vào kho ngay khi gửi. Đọc bù qua Microsoft Graph (khi @mention và ở nền) giữ nguyên, giờ là lưới an toàn cho tin tới lúc máy tắt, máy ngủ, tunnel đứt và tin có trước khi cài bot. Tài liệu sửa lại theo hành vi này.
-- **Đọc bù tin group chat ở nền.** Ngoài lúc được @mention, bot tự đọc các tin nó bỏ lỡ qua Microsoft Graph: khi bot khởi động, khi máy vừa thức dậy, và phần còn lại của khoảng trống dài hơn một lần đọc, kể cả đoạn vừa đọc dở lúc @mention (mỗi 60 giây một đoạn). Tin đọc bù chỉ vào kho; bot không trả lời các @mention bị lỡ và không gửi gì vào Teams. Nhóm có lần đọc lỗi liên tiếp được tạm để yên 5 phút, gấp đôi sau mỗi lần, tối đa 1 giờ một lần, để nhóm khác vẫn được đọc. Cần Tenant ID.
-- **Setting mới Auto-fetch group chat context** (mặc định bật): tắt thì bot không đọc bù tin group chat, cả lúc được @mention lẫn ở nền; agent chỉ thấy những tin Teams gửi tới. Agent vẫn tải được tin cũ hơn khi tìm bằng `load_from_teams: true`, vì đường đó chỉ do **Messages to fetch from Teams** quyết định.
-- **Messages to fetch from Teams** giờ là số tin tối đa **mỗi lần** đọc (tối đa 200; 0 = không đọc), dùng cho cả đọc bù lẫn tải tin cũ khi tìm.
-- **Tìm lịch sử chỉ trong cuộc trò chuyện hiện tại:** route `teams_bot/history` bắt buộc `conversation`, trả `mode: "refused"` kèm `note` khi thiếu hoặc khi tên khớp nhiều cuộc trò chuyện; `around_id` phải là tin của chính cuộc trò chuyện đó. Đây là chặn mềm: agent vẫn truyền được key của cuộc trò chuyện khác.
-- **Prompt rõ hơn:** khối tin chưa thấy và khối tóm tắt chat cũ được bọc trong dấu rào riêng và ghi rõ là dữ liệu tham khảo, không phải chỉ dẫn. Mở chat mới do hết giờ idle, do chat cũ không còn hoặc do `/agent` thì agent được đưa lại khoảng 4.000 ký tự tin gần nhất, gồm cả lời bot; `/new` thì không. Khi còn tin chưa đưa vào prompt, agent được báo và biết tìm bằng `teams_bot/history`; lần đọc bù chỉ gặp lại tin đã có trong kho thì không báo thiếu.
-- **Câu hỏi mở trong group chat:** câu trả lời đi kèm tên người viết và các tin bot chưa thấy; nếu người khác trả lời, agent được nhắc đó không phải người được hỏi; bot chỉ chọn theo số khi tin chỉ gồm đúng một con số. `/status` và các lệnh không còn chờ đọc tin từ Teams trước khi trả lời.
+- **Group chats: Teams delivers messages without an @mention.** The package already declared `ChatMessage.Read.Chat`; what was missing is that the app must be reinstalled (or removed and added again) in that group, with the owner consenting, exactly as Microsoft documents. After reinstalling, messages without an @mention reach the archive as soon as they are sent. Backfill through Microsoft Graph (on @mention and in the background) stays, now as a safety net for messages sent while the computer was off or asleep, while the tunnel was down, and before the bot was installed. The docs describe this behaviour.
+- **Background backfill of group chats.** Besides @mentions, the bot reads the messages it missed through Microsoft Graph: at startup, right after the computer wakes, and the rest of gaps longer than one read, including a stretch left unfinished by an @mention (one chunk every 60 seconds). Backfilled messages only go to the archive; the bot does not answer missed @mentions and sends nothing to Teams. A group whose reads keep failing is left alone for 5 minutes, doubling each time up to once an hour, so other groups are still read. Needs Tenant ID.
+- **New setting Auto-fetch group chat context** (on by default): off, the bot does not backfill group chats, neither on @mention nor in the background; the agent sees only what Teams delivered. Agents can still load older messages when searching with `load_from_teams: true`, since that path depends only on **Messages to fetch from Teams**.
+- **Messages to fetch from Teams** is now the most messages **per read** (up to 200; 0 reads none), for both backfill and loading older messages when searching.
+- **History search within the current conversation only:** route `teams_bot/history` requires `conversation` and returns `mode: "refused"` with a `note` when it is missing or when the name matches several conversations; `around_id` must be a message of that conversation. This is a soft guard: an agent can still pass another conversation's key.
+- **Clearer prompts:** the unseen-messages block and the old-chat recap are wrapped in their own fences and marked as reference data, not instructions. A new chat opened by idle hours, a missing old chat or `/agent` gets back about 4,000 characters of the latest messages, including the bot's replies; `/new` does not. When some messages did not fit in the prompt, the agent is told and knows to search with `teams_bot/history`; a backfill that finds only messages already archived does not report missing messages.
+- **Open questions in group chats:** the answer goes with the writer's name and the messages the bot has not seen; if someone else answers, the agent is told that person was not the one asked; the bot picks by number only when the message is exactly one number. `/status` and other commands no longer wait for a read from Teams before answering.
 
 ## 1.2.0 — 2026-12-04
 
-- **Group chat: đọc tin bỏ lỡ khi được @mention.** Lúc đó Teams chỉ gửi cho bot tin @mention trong group chat, dù quyền RSC đã khai báo trong gói (xem 1.3.0: cài lại app thì Teams gửi đủ tin). Mỗi khi được @mention, bot đọc qua Microsoft Graph các tin nó chưa có (tới tin gần nhất của một người đã có trong kho) và lưu lại, nên agent thấy được cả các tin không @mention. Setting mới **Messages to fetch from Teams** (mặc định 50, 0 = tắt). Cần Tenant ID.
-- **Tải tin cũ hơn khi tìm:** route `teams_bot/history` có `load_from_teams` để agent tải tin group chat cũ hơn những gì kho đang có, rồi tìm; kết quả có `more_in_teams`.
-- **Thứ tự theo giờ gửi:** `history` khi duyệt và khi xem quanh một tin (`around_id`) sắp theo giờ gửi, vì tin đọc bù được lưu sau. Giờ trong kho được đưa về một dạng (mili giây, UTC); kho của 1.1 được chuyển tự động khi mở.
+- **Group chats: read missed messages on @mention.** At the time Teams delivered only @mentions in group chats, even with the RSC permission declared in the package (see 1.3.0: reinstalling the app makes Teams deliver every message). On every @mention, the bot reads through Microsoft Graph the messages it does not have yet (back to the latest message from a person already in the archive) and stores them, so the agent sees messages without an @mention too. New setting **Messages to fetch from Teams** (default 50, 0 turns it off). Needs Tenant ID.
+- **Load older messages when searching:** route `teams_bot/history` has `load_from_teams` so an agent can load group chat messages older than what the archive holds, then search; the result has `more_in_teams`.
+- **Ordered by send time:** `history`, when browsing and around a message (`around_id`), sorts by send time, since backfilled messages are stored later. Times in the archive use one format (milliseconds, UTC); a 1.1 archive is migrated automatically when opened.
 
 ## 1.1.1 — 2026-12-04
 
-- `/status` trong group chat và channel có thêm dòng **Đọc mọi tin**: bot dùng Microsoft Graph thử đọc tin ở đó bằng tài khoản của nó, để biết quyền RSC đã thực sự được cấp chưa.
+- `/status` in group chats and channels adds a line saying whether the bot reads every message: the bot tries to read a message there through Microsoft Graph with its own account, to tell whether the RSC permission is really granted.
 
 ## 1.1.0 — 2026-12-04
 
-- **Kho tin SQLite** (`teams.db`, dùng `node:sqlite` có sẵn trong Enconvo): lưu mọi tin bot nhận được (kể cả không @mention), tin bot trả lời, file, và liên kết cuộc trò chuyện với chat agent. `conversations.json` của 1.0 được chuyển sang tự động.
-- **Ngữ cảnh:** khi được @mention trong nhóm hoặc channel, agent nhận các tin nó chưa thấy từ lần trả lời trước (tối đa khoảng 8.000 ký tự). Bỏ setting *Context messages* và bộ đệm 20 tin.
-- **Tìm kiếm:** route `teams_bot/history` tìm theo từ khóa (FTS5, có dấu hay không dấu, `đ` = `d`, một phần của từ) và theo nghĩa (embedding của Enconvo, chạy nền), gộp xếp hạng chung; lọc theo nơi chat, người gửi, ngày; `around_id` xem tin xung quanh. Route `teams_bot/conversations`. Skill `teams_bot` hướng dẫn agent dùng kho.
-- **Sửa và xóa trên Teams:** tin sửa được cập nhật; tin xóa bị xóa nội dung, dữ liệu gốc và file khỏi kho.
-- **File:** tải file trong chat 1-1 và ảnh dán vào tin (tối đa 50 MB), đưa cho agent đọc qua `context_files`; file trong nhóm và channel (SharePoint) chỉ lưu tên và link. Gói ứng dụng Teams bật `supportsFiles`.
-- **Gói ứng dụng Teams** lên manifest 1.31 và khai báo `supportsChannelFeatures: tier1`, vì Teams báo lỗi khi tải lên gói thiếu cờ này. Bot dùng được cả trong channel riêng tư và channel chia sẻ khi được thêm vào đó. Icon viền mẫu đổi thành hình trắng trên nền trong suốt, vì Developer Portal từ chối icon cũ.
-- **Thời hạn lưu:** setting *Keep messages (days)* (mặc định giữ mãi) và *Keep files (days)* (mặc định 90).
-- `/status` cho biết số tin đã lưu. Tên team và channel được tra qua Bot Connector khi Teams không gửi kèm.
+- **SQLite archive** (`teams.db`, using the `node:sqlite` built into Enconvo): stores every message the bot receives (including those without an @mention), the bot's answers, files, and the link between each conversation and its agent chat. The 1.0 `conversations.json` is migrated automatically.
+- **Context:** when @mentioned in a group or channel, the agent gets the messages it has not seen since its previous answer (up to about 8,000 characters). Removed the *Context messages* setting and the 20-message buffer.
+- **Search:** route `teams_bot/history` searches by keyword (FTS5, with or without diacritics, `đ` = `d`, parts of words) and by meaning (Enconvo embeddings, in the background), ranked together; filters by place, sender and date; `around_id` shows the surrounding messages. Route `teams_bot/conversations`. The `teams_bot` skill tells agents how to use the archive.
+- **Edits and deletes in Teams:** edited messages are updated; deleted messages lose their text, raw data and files in the archive.
+- **Files:** downloads files in 1:1 chats and images pasted into messages (up to 50 MB) and gives them to the agent through `context_files`; files in groups and channels (SharePoint) are stored as name and link only. The Teams app package turns on `supportsFiles`.
+- **Teams app package** moves to manifest 1.31 and declares `supportsChannelFeatures: tier1`, since Teams rejects packages without it. The bot works in private and shared channels when added there. The sample outline icon is now white on a transparent background, since the Developer Portal rejected the old one.
+- **Retention:** settings *Keep messages (days)* (default: keep for good) and *Keep files (days)* (default 90).
+- `/status` shows how many messages are archived. Team and channel names are looked up through the Bot Connector when Teams does not send them.
 
 ## 1.0.1 — 2026-12-04
 
-- Trong group chat và channel, tin chỉ có @mention bot (không viết gì thêm) giờ được trả lời: agent xử lý các tin ngữ cảnh trước đó, hoặc chào lại. Trước đây bot im lặng.
+- In group chats and channels, a message that only @mentions the bot (no other text) is now answered: the agent acts on the earlier context messages, or greets back. Before, the bot stayed silent.
 
 ## 1.0.0 — 2026-12-03
 
-- Bot Teams cho Enconvo: nhận tin qua `POST /api/messages`, kiểm tra JWT của Bot Framework và Entra ID, trả lời qua Bot Connector API.
-- Chọn agent: Default agent, Allowed agents; trong Teams có lệnh `/agents` và `/agent <số|tên>` cho từng cuộc trò chuyện.
-- Ngữ cảnh theo nơi chat: chat 1-1, group chat (tin ghi kèm tên người gửi), mỗi thread channel là một chat riêng.
-- @mention: chỉ trả lời khi được @mention trong nhóm (có thể tắt). Có quyền RSC thì tin không @mention được giữ làm ngữ cảnh (Context messages).
-- Bỏ @mention của bot nhưng giữ @mention người khác; tin trích dẫn chuyển thành dòng `>`.
-- `/new`, `/status`, `/help`; tự bắt đầu chat mới sau số giờ không dùng (New chat after idle hours).
-- Public URL: in ra messaging endpoint và kiểm tra địa chỉ tới đúng bot đang chạy (`/healthz` kèm mã phiên chạy).
-- SSH ngược (không bắt buộc), tự nối lại.
-- Trong nhóm, người chưa được phép bị bỏ qua mà không trả lời; trong chat 1-1, bot gửi lại mã của người đó.
-- Mẫu gói ứng dụng Teams và script `npm run teams-app`.
-- Kiểm thử cho phần đọc activity Teams.
+- Teams bot for Enconvo: receives messages at `POST /api/messages`, verifies Bot Framework and Entra ID JWTs, answers through the Bot Connector API.
+- Agent choice: Default agent, Allowed agents; in Teams, `/agents` and `/agent <number|name>` per conversation.
+- Context per place: 1:1 chats, group chats (messages carry the sender's name), and each channel thread as its own chat.
+- @mentions: answers in groups only when @mentioned (can be turned off). With RSC, messages without an @mention are kept as context (Context messages).
+- Strips the bot's @mention but keeps @mentions of other people; quoted messages become `>` lines.
+- `/new`, `/status`, `/help`; a new chat after a number of idle hours (New chat after idle hours).
+- Public URL: prints the messaging endpoint and checks that the address reaches the running bot (`/healthz` with an instance ID).
+- Reverse SSH (optional), reconnecting automatically.
+- In groups, people who are not allowed are ignored without a reply; in 1:1 chats, the bot sends back their ID.
+- Teams app package template and the `npm run teams-app` script.
+- Tests for reading Teams activities.
 
 ## 0.1.0 — 2026-12-03
 
-- Bản đầu: một agent, chat 1-1, kiểm tra JWT, Allowed users.
+- First version: one agent, 1:1 chats, JWT verification, Allowed users.

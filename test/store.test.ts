@@ -23,25 +23,44 @@ const thread: ConversationInfo = {
     threadRootId: "1700000000001",
 };
 
+test("bindings are set, replaced, read and removed apart from conversations", () => {
+    const store = tempStore();
+    const channel = "19:chan@thread.tacv2";
+    assert.equal(store.getBinding(channel), undefined);
+    store.setBinding(channel, { kind: "channel", projectId: "p-1", projectName: "Teams Bot", boundBy: "u-an" });
+    assert.deepEqual(
+        { ...store.getBinding(channel), updatedAt: undefined },
+        { kind: "channel", projectId: "p-1", projectName: "Teams Bot", boundBy: "u-an", updatedAt: undefined },
+    );
+    store.setBinding(channel, { kind: "channel", projectId: "p-2", projectName: "Website" });
+    assert.equal(store.getBinding(channel)?.projectId, "p-2");
+    assert.equal(store.getBinding(channel)?.boundBy, undefined);
+    assert.equal(store.getConversationInfo(channel), undefined, "a binding is not a conversation");
+    assert.equal(store.removeBinding(channel), true);
+    assert.equal(store.removeBinding(channel), false);
+    assert.equal(store.getBinding(channel), undefined);
+    store.close();
+});
+
 test("normalize strips Vietnamese accents and maps đ to d", () => {
     assert.equal(normalize("Đơn nghỉ phép ĐÃ duyệt"), "don nghi phep da duyet");
 });
 
 test("keyword search matches without accents, đ as d, and word parts", () => {
     const store = tempStore();
-    const a = store.addMessage({ conversation: group, activityId: "1", senderName: "Thoan", text: "Đơn nghỉ phép của em đã duyệt chưa?" });
-    const b = store.addMessage({ conversation: group, activityId: "2", senderName: "Tuấn", text: "Mai họp lúc 9h về dự án Laavo" });
+    const a = store.addMessage({ conversation: group, activityId: "1", senderName: "Dana", text: "Đơn nghỉ phép của em đã duyệt chưa?" });
+    const b = store.addMessage({ conversation: group, activityId: "2", senderName: "Minh", text: "Mai họp lúc 9h về dự án Orion" });
     const hits = (q: string) => [...new Set(store.keywordSearch(q, {}, 10).flat())];
     assert.deepEqual(hits("don nghi"), [a]);
     assert.deepEqual(hits("họp dự án"), [b]);
-    assert.deepEqual(hits("laav"), [b]);
-    assert.deepEqual(hits("thoan"), [a], "sender names are searchable");
+    assert.deepEqual(hits("orio"), [b]);
+    assert.deepEqual(hits("dana"), [a], "sender names are searchable");
     assert.deepEqual(hits("không có gì"), []);
 });
 
 test("filters by conversation name, sender and date", () => {
     const store = tempStore();
-    store.addMessage({ conversation: group, activityId: "1", senderName: "Thoan", text: "báo cáo tuần", createdAt: "2026-11-01T00:00:00Z" });
+    store.addMessage({ conversation: group, activityId: "1", senderName: "Dana", text: "báo cáo tuần", createdAt: "2026-11-01T00:00:00Z" });
     const b = store.addMessage({ conversation: thread, activityId: "2", senderName: "Hưng", text: "báo cáo tháng", createdAt: "2026-12-01T00:00:00Z" });
     const ids = (filters: object) => [...new Set(store.keywordSearch("bao cao", filters, 10).flat())];
     assert.deepEqual(ids({ conversation: "sol-general" }), [b]);
@@ -75,6 +94,33 @@ test("editing a message re-indexes it", () => {
     store.editMessage(id, "họp thứ ba");
     assert.deepEqual(store.keywordSearch("thu ba", {}, 10)[0], [id]);
     assert.deepEqual(store.keywordSearch("thu hai", {}, 10)[0], []);
+});
+
+test("a message restored in Teams after a delete is visible again with its text", () => {
+    const store = tempStore();
+    const id = store.addMessage({ conversation: group, activityId: "1", senderName: "A", text: "họp thứ hai" });
+    store.deleteMessage(id);
+    assert.deepEqual(store.getMessages([id]), []);
+    store.editMessage(id, "họp thứ hai");
+    assert.equal(store.getMessages([id])[0]?.text, "họp thứ hai");
+    assert.deepEqual(store.keywordSearch("thu hai", {}, 10)[0], [id]);
+});
+
+test("a message counts as seen by the agent up to its anchor or when sent before it", () => {
+    const store = tempStore();
+    const at = (minutes: number) => new Date(Date.parse("2026-12-04T02:00:00.000Z") + minutes * 60_000).toISOString();
+    const seen = store.addMessage({ conversation: group, senderName: "A", text: "một", createdAt: at(0) });
+    const anchor = store.addMessage({ conversation: group, senderName: "B", text: "@bot hai", createdAt: at(2) });
+    const reply = store.addMessage({ conversation: group, senderName: "Bot", text: "trả lời", fromBot: true, createdAt: at(3) });
+    const later = store.addMessage({ conversation: group, senderName: "C", text: "ba", createdAt: at(4) });
+    // Read back from Teams after the anchor, but sent before it: the agent saw what came after it.
+    const older = store.addMessage({ conversation: group, senderName: "D", text: "bốn", createdAt: at(1) });
+    assert.equal(store.alreadySeen(seen, anchor), true);
+    assert.equal(store.alreadySeen(anchor, anchor), true);
+    assert.equal(store.alreadySeen(older, anchor), true);
+    assert.equal(store.alreadySeen(later, anchor), false);
+    assert.equal(store.alreadySeen(reply, anchor), false, "the bot's own words are not a change to tell");
+    assert.equal(store.alreadySeen(seen, undefined), false, "no anchor: the agent has seen nothing");
 });
 
 test("context holds other people's messages since the last turn, newest within the limit", () => {
@@ -224,11 +270,11 @@ test("a context anchor lost to retention falls back to archive order", () => {
 test("fillChatGap answers what it added and whether Teams had more", async () => {
     const store = new Store(path.join(fs.mkdtempSync(path.join(os.tmpdir(), "teams-bot-store-")), "teams.db"));
     const globals = globalThis as Record<string, unknown>;
-    const previousStore = globals.__enconvo_teams_bot_store_v3__;
-    globals.__enconvo_teams_bot_store_v3__ = store;
+    const previousStore = globals.__enconvo_teams_bot_store_v5__;
+    globals.__enconvo_teams_bot_store_v5__ = store;
     const realFetch = globalThis.fetch;
     const read = [
-        { id: "m1", messageType: "message", createdDateTime: "2026-12-03T10:00:00Z", from: { user: { id: "u1", displayName: "Thoan" } }, body: { contentType: "html", content: "<p>tin một</p>" } },
+        { id: "m1", messageType: "message", createdDateTime: "2026-12-03T10:00:00Z", from: { user: { id: "u1", displayName: "Dana" } }, body: { contentType: "html", content: "<p>tin một</p>" } },
         { id: "m2", messageType: "message", createdDateTime: "2026-12-03T10:01:00Z", from: { user: { id: "u2", displayName: "Hưng" } }, body: { contentType: "html", content: "<p>tin hai</p>" } },
     ].reverse(); // Graph lists a chat's messages newest first
     globalThis.fetch = (async (input: string | URL | Request) => {
@@ -244,7 +290,7 @@ test("fillChatGap answers what it added and whether Teams had more", async () =>
         id: "m3",
         timestamp: "2026-12-03T10:02:00Z",
         text: "<at>Bot</at> tóm tắt",
-        from: { id: "u1", name: "Thoan" },
+        from: { id: "u1", name: "Dana" },
         recipient: { id: "bot-app", name: "Bot" },
         conversation: { id: group.key, conversationType: "groupChat", tenantId: "tenant" },
     };
@@ -255,8 +301,8 @@ test("fillChatGap answers what it added and whether Teams had more", async () =>
         assert.deepEqual(await fillChatGap(credentials, other, 1), { added: 1, truncated: true });
     } finally {
         globalThis.fetch = realFetch;
-        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v3__;
-        else globals.__enconvo_teams_bot_store_v3__ = previousStore;
+        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v5__;
+        else globals.__enconvo_teams_bot_store_v5__ = previousStore;
         store.close();
     }
 });
@@ -264,15 +310,15 @@ test("fillChatGap answers what it added and whether Teams had more", async () =>
 test("a gap read that failed is read again next time, not lost behind the new message", async () => {
     const store = new Store(path.join(fs.mkdtempSync(path.join(os.tmpdir(), "teams-bot-store-")), "teams.db"));
     const globals = globalThis as Record<string, unknown>;
-    const previousStore = globals.__enconvo_teams_bot_store_v3__;
-    globals.__enconvo_teams_bot_store_v3__ = store;
+    const previousStore = globals.__enconvo_teams_bot_store_v5__;
+    globals.__enconvo_teams_bot_store_v5__ = store;
     const realFetch = globalThis.fetch;
-    store.addMessage({ conversation: group, activityId: "old", senderName: "Thoan", text: "tin đã có", createdAt: "2026-12-03T09:00:00Z" });
+    store.addMessage({ conversation: group, activityId: "old", senderName: "Dana", text: "tin đã có", createdAt: "2026-12-03T09:00:00Z" });
     const page = [
-        { id: "m3", messageType: "message", createdDateTime: "2026-12-03T10:05:00Z", from: { user: { id: "u1", displayName: "Thoan" } }, body: { contentType: "html", content: "<p>@bot tóm tắt</p>" } },
+        { id: "m3", messageType: "message", createdDateTime: "2026-12-03T10:05:00Z", from: { user: { id: "u1", displayName: "Dana" } }, body: { contentType: "html", content: "<p>@bot tóm tắt</p>" } },
         { id: "m2", messageType: "message", createdDateTime: "2026-12-03T10:01:00Z", from: { user: { id: "u2", displayName: "Hưng" } }, body: { contentType: "html", content: "<p>tin hai</p>" } },
         { id: "m1", messageType: "message", createdDateTime: "2026-12-03T10:00:00Z", from: { user: { id: "u2", displayName: "Hưng" } }, body: { contentType: "html", content: "<p>tin một</p>" } },
-        { id: "old", messageType: "message", createdDateTime: "2026-12-03T09:00:00Z", from: { user: { id: "u1", displayName: "Thoan" } }, body: { contentType: "html", content: "<p>tin đã có</p>" } },
+        { id: "old", messageType: "message", createdDateTime: "2026-12-03T09:00:00Z", from: { user: { id: "u1", displayName: "Dana" } }, body: { contentType: "html", content: "<p>tin đã có</p>" } },
     ];
     let reads = 0;
     globalThis.fetch = (async (input: string | URL | Request) => {
@@ -291,7 +337,7 @@ test("a gap read that failed is read again next time, not lost behind the new me
         id: "m3",
         timestamp: "2026-12-03T10:05:00Z",
         text: "<at>Bot</at> tóm tắt",
-        from: { id: "u1", name: "Thoan" },
+        from: { id: "u1", name: "Dana" },
         recipient: { id: "bot-app", name: "Bot" },
         conversation: { id: group.key, conversationType: "groupChat", tenantId: "tenant" },
     };
@@ -299,15 +345,15 @@ test("a gap read that failed is read again next time, not lost behind the new me
         assert.deepEqual(await fillChatGap(credentials, activity, 50), { added: 0, truncated: true });
         assert.equal(store.getState(group.key).gapFilledUntil, "2026-12-03T09:00:00.000Z", "the boundary the read aimed at is kept");
         // Teams delivers the @mention, so it is archived after the failed read.
-        store.addMessage({ conversation: group, activityId: "m3", senderName: "Thoan", text: "@bot tóm tắt", createdAt: "2026-12-03T10:05:00Z" });
+        store.addMessage({ conversation: group, activityId: "m3", senderName: "Dana", text: "@bot tóm tắt", createdAt: "2026-12-03T10:05:00Z" });
 
         assert.deepEqual(await fillChatGap(credentials, activity, 50), { added: 2, truncated: false }, "the missed messages are read this time");
         assert.equal(store.getState(group.key).gapFilledUntil, "2026-12-03T10:05:00.000Z", "a complete read moves the boundary to now");
         assert.equal(store.countMessages(group.key), 4, "the message already archived is not stored twice");
     } finally {
         globalThis.fetch = realFetch;
-        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v3__;
-        else globals.__enconvo_teams_bot_store_v3__ = previousStore;
+        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v5__;
+        else globals.__enconvo_teams_bot_store_v5__ = previousStore;
         store.close();
     }
 });
@@ -315,13 +361,13 @@ test("a gap read that failed is read again next time, not lost behind the new me
 test("a page that fails halfway counts as truncated, not as a complete read", async () => {
     const store = new Store(path.join(fs.mkdtempSync(path.join(os.tmpdir(), "teams-bot-store-")), "teams.db"));
     const globals = globalThis as Record<string, unknown>;
-    const previousStore = globals.__enconvo_teams_bot_store_v3__;
-    globals.__enconvo_teams_bot_store_v3__ = store;
+    const previousStore = globals.__enconvo_teams_bot_store_v5__;
+    globals.__enconvo_teams_bot_store_v5__ = store;
     const realFetch = globalThis.fetch;
     const firstPage = {
         value: [
             { id: "m2", messageType: "message", createdDateTime: "2026-12-03T10:01:00Z", from: { user: { id: "u2", displayName: "Hưng" } }, body: { contentType: "html", content: "<p>tin hai</p>" } },
-            { id: "m1", messageType: "message", createdDateTime: "2026-12-03T10:00:00Z", from: { user: { id: "u1", displayName: "Thoan" } }, body: { contentType: "html", content: "<p>tin một</p>" } },
+            { id: "m1", messageType: "message", createdDateTime: "2026-12-03T10:00:00Z", from: { user: { id: "u1", displayName: "Dana" } }, body: { contentType: "html", content: "<p>tin một</p>" } },
         ],
         "@odata.nextLink": "https://graph.microsoft.com/v1.0/chats/19:abc@thread.v2/messages?%24page=2",
     };
@@ -340,7 +386,7 @@ test("a page that fails halfway counts as truncated, not as a complete read", as
         id: "m9",
         timestamp: "2026-12-03T10:05:00Z",
         text: "<at>Bot</at> tóm tắt",
-        from: { id: "u1", name: "Thoan" },
+        from: { id: "u1", name: "Dana" },
         recipient: { id: "bot-app", name: "Bot" },
         conversation: { id: group.key, conversationType: "groupChat", tenantId: "tenant" },
     };
@@ -349,8 +395,8 @@ test("a page that fails halfway counts as truncated, not as a complete read", as
         assert.equal(store.getState(group.key).gapFilledUntil, "1970-01-01T00:00:00.000Z", "no boundary yet: the next read goes back as far as the limit allows");
     } finally {
         globalThis.fetch = realFetch;
-        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v3__;
-        else globals.__enconvo_teams_bot_store_v3__ = previousStore;
+        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v5__;
+        else globals.__enconvo_teams_bot_store_v5__ = previousStore;
         store.close();
     }
 });
@@ -358,12 +404,12 @@ test("a page that fails halfway counts as truncated, not as a complete read", as
 test("a gap read that stops at its limit records where the rest is read from", async () => {
     const store = new Store(path.join(fs.mkdtempSync(path.join(os.tmpdir(), "teams-bot-store-")), "teams.db"));
     const globals = globalThis as Record<string, unknown>;
-    const previousStore = globals.__enconvo_teams_bot_store_v3__;
-    globals.__enconvo_teams_bot_store_v3__ = store;
+    const previousStore = globals.__enconvo_teams_bot_store_v5__;
+    globals.__enconvo_teams_bot_store_v5__ = store;
     const realFetch = globalThis.fetch;
     const read = [
         { id: "m2", messageType: "message", createdDateTime: "2026-12-03T10:01:00Z", from: { user: { id: "u2", displayName: "Hưng" } }, body: { contentType: "html", content: "<p>tin hai</p>" } },
-        { id: "m1", messageType: "message", createdDateTime: "2026-12-03T10:00:00Z", from: { user: { id: "u1", displayName: "Thoan" } }, body: { contentType: "html", content: "<p>tin một</p>" } },
+        { id: "m1", messageType: "message", createdDateTime: "2026-12-03T10:00:00Z", from: { user: { id: "u1", displayName: "Dana" } }, body: { contentType: "html", content: "<p>tin một</p>" } },
     ];
     globalThis.fetch = (async (input: string | URL | Request) => {
         const url = String(input instanceof Request ? input.url : input);
@@ -378,7 +424,7 @@ test("a gap read that stops at its limit records where the rest is read from", a
         id: "m3",
         timestamp: "2026-12-03T10:02:00Z",
         text: "<at>Bot</at> tóm tắt",
-        from: { id: "u1", name: "Thoan" },
+        from: { id: "u1", name: "Dana" },
         recipient: { id: "bot-app", name: "Bot" },
         conversation: { id: "19:gap@thread.v2", conversationType: "groupChat", tenantId: "tenant" },
     };
@@ -390,8 +436,8 @@ test("a gap read that stops at its limit records where the rest is read from", a
         assert.equal(state.gapResumeTop, "2026-12-03T10:01:00.000Z", "the boundary moves up to it once the bottom is reached");
     } finally {
         globalThis.fetch = realFetch;
-        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v3__;
-        else globals.__enconvo_teams_bot_store_v3__ = previousStore;
+        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v5__;
+        else globals.__enconvo_teams_bot_store_v5__ = previousStore;
         store.close();
     }
 });
@@ -399,13 +445,13 @@ test("a gap read that stops at its limit records where the rest is read from", a
 test("the first gap read of a group chat reads past the @mention it just archived", async () => {
     const store = new Store(path.join(fs.mkdtempSync(path.join(os.tmpdir(), "teams-bot-store-")), "teams.db"));
     const globals = globalThis as Record<string, unknown>;
-    const previousStore = globals.__enconvo_teams_bot_store_v3__;
-    globals.__enconvo_teams_bot_store_v3__ = store;
+    const previousStore = globals.__enconvo_teams_bot_store_v5__;
+    globals.__enconvo_teams_bot_store_v5__ = store;
     const realFetch = globalThis.fetch;
     const page = [
-        { id: "m3", messageType: "message", createdDateTime: "2026-12-03T10:05:00Z", from: { user: { id: "u1", displayName: "Thoan" } }, body: { contentType: "html", content: "<p>@bot tóm tắt</p>" } },
+        { id: "m3", messageType: "message", createdDateTime: "2026-12-03T10:05:00Z", from: { user: { id: "u1", displayName: "Dana" } }, body: { contentType: "html", content: "<p>@bot tóm tắt</p>" } },
         { id: "m2", messageType: "message", createdDateTime: "2026-12-03T10:01:00Z", from: { user: { id: "u2", displayName: "Hưng" } }, body: { contentType: "html", content: "<p>tin hai</p>" } },
-        { id: "m1", messageType: "message", createdDateTime: "2026-12-03T10:00:00Z", from: { user: { id: "u1", displayName: "Thoan" } }, body: { contentType: "html", content: "<p>tin một</p>" } },
+        { id: "m1", messageType: "message", createdDateTime: "2026-12-03T10:00:00Z", from: { user: { id: "u1", displayName: "Dana" } }, body: { contentType: "html", content: "<p>tin một</p>" } },
     ];
     globalThis.fetch = (async (input: string | URL | Request) => {
         const url = String(input instanceof Request ? input.url : input);
@@ -420,24 +466,24 @@ test("the first gap read of a group chat reads past the @mention it just archive
         id: "m3",
         timestamp: "2026-12-03T10:05:00Z",
         text: "<at>Bot</at> tóm tắt",
-        from: { id: "u1", name: "Thoan" },
+        from: { id: "u1", name: "Dana" },
         recipient: { id: "bot-app", name: "Bot" },
         conversation: { id: group.key, conversationType: "groupChat", tenantId: "tenant" },
     };
     try {
         // A chat carried over from 1.2: a message the agent saw, no boundary recorded yet.
-        const seen = store.addMessage({ conversation: group, activityId: "m0", senderName: "Thoan", text: "tin cũ", createdAt: "2026-12-03T09:00:00Z" });
+        const seen = store.addMessage({ conversation: group, activityId: "m0", senderName: "Dana", text: "tin cũ", createdAt: "2026-12-03T09:00:00Z" });
         store.updateState(group.key, (state) => ({ ...state, contextFromId: seen }), "groupChat");
         // The order handleMessage uses: the @mention is archived first, the gap is read after it.
-        const mention = store.addMessage({ conversation: group, activityId: "m3", senderName: "Thoan", text: "@bot tóm tắt", mentionsBot: true, createdAt: "2026-12-03T10:05:00Z" });
+        const mention = store.addMessage({ conversation: group, activityId: "m3", senderName: "Dana", text: "@bot tóm tắt", mentionsBot: true, createdAt: "2026-12-03T10:05:00Z" });
 
         assert.deepEqual(await fillChatGap(credentials, activity, 50), { added: 2, truncated: false }, "the boundary must not be the message being handled");
         assert.equal(store.countMessages(group.key), 4);
         assert.deepEqual(store.contextSince(group.key, seen, mention, 8000).map((m) => m.text), ["tin một", "tin hai"], "what was missed is this turn's context");
     } finally {
         globalThis.fetch = realFetch;
-        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v3__;
-        else globals.__enconvo_teams_bot_store_v3__ = previousStore;
+        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v5__;
+        else globals.__enconvo_teams_bot_store_v5__ = previousStore;
         store.close();
     }
 });
@@ -445,8 +491,8 @@ test("the first gap read of a group chat reads past the @mention it just archive
 test("loading older messages reports a page Teams refused, instead of the end of the chat", async () => {
     const store = new Store(path.join(fs.mkdtempSync(path.join(os.tmpdir(), "teams-bot-store-")), "teams.db"));
     const globals = globalThis as Record<string, unknown>;
-    const previousStore = globals.__enconvo_teams_bot_store_v3__;
-    globals.__enconvo_teams_bot_store_v3__ = store;
+    const previousStore = globals.__enconvo_teams_bot_store_v5__;
+    globals.__enconvo_teams_bot_store_v5__ = store;
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async (input: string | URL | Request) => {
         const url = String(input instanceof Request ? input.url : input);
@@ -457,12 +503,12 @@ test("loading older messages reports a page Teams refused, instead of the end of
     }) as typeof fetch;
     const credentials = { appId: "bot-app", appPassword: "secret", tenantId: "tenant" };
     try {
-        store.addMessage({ conversation: group, activityId: "m9", senderName: "Thoan", text: "tin mới nhất", createdAt: "2026-12-03T10:00:00Z" });
+        store.addMessage({ conversation: group, activityId: "m9", senderName: "Dana", text: "tin mới nhất", createdAt: "2026-12-03T10:00:00Z" });
         assert.deepEqual(await loadOlderMessages(credentials, group.key, 50), { added: 0, more: false, incomplete: true });
     } finally {
         globalThis.fetch = realFetch;
-        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v3__;
-        else globals.__enconvo_teams_bot_store_v3__ = previousStore;
+        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v5__;
+        else globals.__enconvo_teams_bot_store_v5__ = previousStore;
         store.close();
     }
 });
@@ -470,8 +516,8 @@ test("loading older messages reports a page Teams refused, instead of the end of
 test("a group chat Teams delivered in full is not reported as missing messages", async () => {
     const store = new Store(path.join(fs.mkdtempSync(path.join(os.tmpdir(), "teams-bot-store-")), "teams.db"));
     const globals = globalThis as Record<string, unknown>;
-    const previousStore = globals.__enconvo_teams_bot_store_v3__;
-    globals.__enconvo_teams_bot_store_v3__ = store;
+    const previousStore = globals.__enconvo_teams_bot_store_v5__;
+    globals.__enconvo_teams_bot_store_v5__ = store;
     const realFetch = globalThis.fetch;
     const base = Date.parse("2026-12-03T09:00:00Z");
     try {
@@ -488,9 +534,9 @@ test("a group chat Teams delivered in full is not reported as missing messages",
         for (const one of delivered) {
             store.addMessage({ conversation: group, activityId: one.id, senderName: "Hưng", text: `tin ${one.id}`, createdAt: one.createdDateTime });
         }
-        store.addMessage({ conversation: group, activityId: "m61", senderName: "Thoan", text: "@bot tóm tắt", mentionsBot: true, createdAt: "2026-12-03T10:01:00Z" });
+        store.addMessage({ conversation: group, activityId: "m61", senderName: "Dana", text: "@bot tóm tắt", mentionsBot: true, createdAt: "2026-12-03T10:01:00Z" });
         const page = [
-            { id: "m61", messageType: "message", createdDateTime: "2026-12-03T10:01:00Z", from: { user: { id: "u1", displayName: "Thoan" } }, body: { contentType: "html", content: "<p>@bot tóm tắt</p>" } },
+            { id: "m61", messageType: "message", createdDateTime: "2026-12-03T10:01:00Z", from: { user: { id: "u1", displayName: "Dana" } }, body: { contentType: "html", content: "<p>@bot tóm tắt</p>" } },
             ...[...delivered].reverse(),
         ];
         globalThis.fetch = (async (input: string | URL | Request) => {
@@ -506,7 +552,7 @@ test("a group chat Teams delivered in full is not reported as missing messages",
             id: "m61",
             timestamp: "2026-12-03T10:01:00Z",
             text: "<at>Bot</at> tóm tắt",
-            from: { id: "u1", name: "Thoan" },
+            from: { id: "u1", name: "Dana" },
             recipient: { id: "bot-app", name: "Bot" },
             conversation: { id: group.key, conversationType: "groupChat", tenantId: "tenant" },
         };
@@ -518,8 +564,8 @@ test("a group chat Teams delivered in full is not reported as missing messages",
         assert.equal(state.gapFilledUntil, "2026-12-03T09:00:00.000Z", "the boundary is not guessed forward either");
     } finally {
         globalThis.fetch = realFetch;
-        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v3__;
-        else globals.__enconvo_teams_bot_store_v3__ = previousStore;
+        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v5__;
+        else globals.__enconvo_teams_bot_store_v5__ = previousStore;
         store.close();
     }
 });
@@ -527,24 +573,24 @@ test("a group chat Teams delivered in full is not reported as missing messages",
 test("what was missed while the bot was off is read even after Teams delivered newer messages", async () => {
     const store = new Store(path.join(fs.mkdtempSync(path.join(os.tmpdir(), "teams-bot-store-")), "teams.db"));
     const globals = globalThis as Record<string, unknown>;
-    const previousStore = globals.__enconvo_teams_bot_store_v3__;
-    globals.__enconvo_teams_bot_store_v3__ = store;
+    const previousStore = globals.__enconvo_teams_bot_store_v5__;
+    globals.__enconvo_teams_bot_store_v5__ = store;
     const realFetch = globalThis.fetch;
     try {
         // The bot read this chat down to 09:00, then the machine was off from 09:00 to 10:30.
         store.updateState(group.key, (state) => ({ ...state, gapFilledUntil: "2026-12-03T09:00:00.000Z" }), "groupChat");
-        store.addMessage({ conversation: group, activityId: "old", senderName: "Thoan", text: "tin cũ nhất", createdAt: "2026-12-03T09:00:00Z" });
+        store.addMessage({ conversation: group, activityId: "old", senderName: "Dana", text: "tin cũ nhất", createdAt: "2026-12-03T09:00:00Z" });
         // Teams delivered these two after the machine woke; it could not deliver what came while it was off.
         store.addMessage({ conversation: group, activityId: "pushed-1", senderName: "Hưng", text: "tin đẩy một", createdAt: "2026-12-03T10:31:00Z" });
         store.addMessage({ conversation: group, activityId: "pushed-2", senderName: "Hưng", text: "tin đẩy hai", createdAt: "2026-12-03T10:32:00Z" });
-        store.addMessage({ conversation: group, activityId: "m35", senderName: "Thoan", text: "@bot tóm tắt", mentionsBot: true, createdAt: "2026-12-03T10:35:00Z" });
+        store.addMessage({ conversation: group, activityId: "m35", senderName: "Dana", text: "@bot tóm tắt", mentionsBot: true, createdAt: "2026-12-03T10:35:00Z" });
         const page = [
-            { id: "m35", messageType: "message", createdDateTime: "2026-12-03T10:35:00Z", from: { user: { id: "u1", displayName: "Thoan" } }, body: { contentType: "html", content: "<p>@bot tóm tắt</p>" } },
+            { id: "m35", messageType: "message", createdDateTime: "2026-12-03T10:35:00Z", from: { user: { id: "u1", displayName: "Dana" } }, body: { contentType: "html", content: "<p>@bot tóm tắt</p>" } },
             { id: "pushed-2", messageType: "message", createdDateTime: "2026-12-03T10:32:00Z", from: { user: { id: "u2", displayName: "Hưng" } }, body: { contentType: "html", content: "<p>tin đẩy hai</p>" } },
             { id: "pushed-1", messageType: "message", createdDateTime: "2026-12-03T10:31:00Z", from: { user: { id: "u2", displayName: "Hưng" } }, body: { contentType: "html", content: "<p>tin đẩy một</p>" } },
             { id: "missed-2", messageType: "message", createdDateTime: "2026-12-03T10:05:00Z", from: { user: { id: "u2", displayName: "Hưng" } }, body: { contentType: "html", content: "<p>tin bỏ lỡ hai</p>" } },
             { id: "missed-1", messageType: "message", createdDateTime: "2026-12-03T10:04:00Z", from: { user: { id: "u2", displayName: "Hưng" } }, body: { contentType: "html", content: "<p>tin bỏ lỡ một</p>" } },
-            { id: "old", messageType: "message", createdDateTime: "2026-12-03T09:00:00Z", from: { user: { id: "u1", displayName: "Thoan" } }, body: { contentType: "html", content: "<p>tin cũ nhất</p>" } },
+            { id: "old", messageType: "message", createdDateTime: "2026-12-03T09:00:00Z", from: { user: { id: "u1", displayName: "Dana" } }, body: { contentType: "html", content: "<p>tin cũ nhất</p>" } },
         ];
         globalThis.fetch = (async (input: string | URL | Request) => {
             const url = String(input instanceof Request ? input.url : input);
@@ -559,7 +605,7 @@ test("what was missed while the bot was off is read even after Teams delivered n
             id: "m35",
             timestamp: "2026-12-03T10:35:00Z",
             text: "<at>Bot</at> tóm tắt",
-            from: { id: "u1", name: "Thoan" },
+            from: { id: "u1", name: "Dana" },
             recipient: { id: "bot-app", name: "Bot" },
             conversation: { id: group.key, conversationType: "groupChat", tenantId: "tenant" },
         };
@@ -573,8 +619,8 @@ test("what was missed while the bot was off is read even after Teams delivered n
         assert.equal(store.getState(group.key).gapFilledUntil, "2026-12-03T10:35:00.000Z");
     } finally {
         globalThis.fetch = realFetch;
-        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v3__;
-        else globals.__enconvo_teams_bot_store_v3__ = previousStore;
+        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v5__;
+        else globals.__enconvo_teams_bot_store_v5__ = previousStore;
         store.close();
     }
 });
@@ -582,8 +628,8 @@ test("what was missed while the bot was off is read even after Teams delivered n
 test("a hole under a stretch Teams delivered in full is still filled, and the boundary then moves up", async () => {
     const store = new Store(path.join(fs.mkdtempSync(path.join(os.tmpdir(), "teams-bot-store-")), "teams.db"));
     const globals = globalThis as Record<string, unknown>;
-    const previousStore = globals.__enconvo_teams_bot_store_v3__;
-    globals.__enconvo_teams_bot_store_v3__ = store;
+    const previousStore = globals.__enconvo_teams_bot_store_v5__;
+    globals.__enconvo_teams_bot_store_v5__ = store;
     const realFetch = globalThis.fetch;
     const base = Date.parse("2026-12-03T09:00:00Z");
     const at = (minutes: number) => new Date(base + minutes * 60_000).toISOString();
@@ -621,7 +667,7 @@ test("a hole under a stretch Teams delivered in full is still filled, and the bo
         id: "m96",
         timestamp: at(95),
         text: "<at>Bot</at> tóm tắt",
-        from: { id: "u1", name: "Thoan" },
+        from: { id: "u1", name: "Dana" },
         recipient: { id: "bot-app", name: "Bot" },
         conversation: { id: group.key, conversationType: "groupChat", tenantId: "tenant" },
     };
@@ -653,11 +699,11 @@ test("a hole under a stretch Teams delivered in full is still filled, and the bo
     try {
         store.saveConversationInfo(group);
         store.updateState(group.key, (state) => ({ ...state, gapFilledUntil: at(0) }), "groupChat");
-        store.addMessage({ conversation: group, activityId: "old", senderName: "Thoan", text: "tin cũ nhất", createdAt: at(0) });
+        store.addMessage({ conversation: group, activityId: "old", senderName: "Dana", text: "tin cũ nhất", createdAt: at(0) });
         for (let index = 0; index < 55; index++) {
             store.addMessage({ conversation: group, activityId: `pushed-${index}`, senderName: "Hưng", text: `tin Teams gửi ${index}`, createdAt: at(40 + index) });
         }
-        store.addMessage({ conversation: group, activityId: "m96", senderName: "Thoan", text: "@bot tóm tắt", mentionsBot: true, createdAt: at(95) });
+        store.addMessage({ conversation: group, activityId: "m96", senderName: "Dana", text: "@bot tóm tắt", mentionsBot: true, createdAt: at(95) });
 
         assert.deepEqual(await fillChatGap(credentials, activity, 50), { added: 0, truncated: false }, "the agent is not told anything is missing");
         const afterRead = store.getState(group.key);
@@ -679,8 +725,8 @@ test("a hole under a stretch Teams delivered in full is still filled, and the bo
         assert.equal(calls.length, asked, "with nothing left to read, Teams is not asked again");
     } finally {
         globalThis.fetch = realFetch;
-        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v3__;
-        else globals.__enconvo_teams_bot_store_v3__ = previousStore;
+        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v5__;
+        else globals.__enconvo_teams_bot_store_v5__ = previousStore;
         store.close();
     }
 });
@@ -688,8 +734,8 @@ test("a hole under a stretch Teams delivered in full is still filled, and the bo
 test("a message Teams delivers again keeps its file once", async () => {
     const store = new Store(path.join(fs.mkdtempSync(path.join(os.tmpdir(), "teams-bot-store-")), "teams.db"));
     const globals = globalThis as Record<string, unknown>;
-    const previousStore = globals.__enconvo_teams_bot_store_v3__;
-    globals.__enconvo_teams_bot_store_v3__ = store;
+    const previousStore = globals.__enconvo_teams_bot_store_v5__;
+    globals.__enconvo_teams_bot_store_v5__ = store;
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async () => new Response(new Uint8Array([120]), { status: 200, headers: { "content-length": "1" } })) as typeof fetch;
     const credentials = { appId: "bot-app", appPassword: "secret", tenantId: "tenant" };
@@ -698,7 +744,7 @@ test("a message Teams delivers again keeps its file once", async () => {
         id: "m7",
         timestamp: "2026-12-03T10:00:00Z",
         text: "ảnh đây",
-        from: { id: "u1", name: "Thoan" },
+        from: { id: "u1", name: "Dana" },
         conversation: { id: group.key, conversationType: "groupChat", tenantId: "tenant" },
         attachments: [{ contentType: "image/png", contentUrl: "https://example.invalid/a.png", name: "a.png" }],
     };
@@ -711,8 +757,52 @@ test("a message Teams delivers again keeps its file once", async () => {
         assert.equal((store.db.prepare("SELECT COUNT(*) AS n FROM files").get() as { n: number }).n, 1, "no second file row");
     } finally {
         globalThis.fetch = realFetch;
-        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v3__;
-        else globals.__enconvo_teams_bot_store_v3__ = previousStore;
+        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v5__;
+        else globals.__enconvo_teams_bot_store_v5__ = previousStore;
+        store.close();
+    }
+});
+
+test("a 1:1 file upload keeps its name and link and is never downloaded", async () => {
+    const store = new Store(path.join(fs.mkdtempSync(path.join(os.tmpdir(), "teams-bot-store-")), "teams.db"));
+    const globals = globalThis as Record<string, unknown>;
+    const previousStore = globals.__enconvo_teams_bot_store_v5__;
+    globals.__enconvo_teams_bot_store_v5__ = store;
+    const realFetch = globalThis.fetch;
+    const fetched: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+        fetched.push(String(input));
+        return new Response(new Uint8Array([120]), { status: 200 });
+    }) as typeof fetch;
+    const credentials = { appId: "bot-app", appPassword: "secret", tenantId: "tenant" };
+    const link = "https://contoso-my.sharepoint.com/personal/an/Documents/Microsoft Teams Chat Files/report.pptx";
+    const activity: Activity = {
+        type: "message",
+        id: "f1",
+        timestamp: "2026-12-04T10:00:00Z",
+        text: "báo cáo đây",
+        from: { id: "u1", name: "An" },
+        conversation: { id: "a:1on1", conversationType: "personal", tenantId: "tenant" },
+        attachments: [
+            {
+                contentType: "application/vnd.microsoft.teams.file.download.info",
+                contentUrl: link,
+                name: "report.pptx",
+                content: { downloadUrl: "https://contoso-my.sharepoint.com/download.aspx?tempauth=x", fileType: "pptx" },
+            },
+        ],
+    };
+    try {
+        const { files } = await recordIncoming(credentials, activity);
+        assert.equal(files.length, 1);
+        assert.equal(files[0].name, "report.pptx");
+        assert.equal(files[0].url, link);
+        assert.equal(files[0].path, undefined, "no local copy");
+        assert.deepEqual(fetched, [], "no download request");
+    } finally {
+        globalThis.fetch = realFetch;
+        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v5__;
+        else globals.__enconvo_teams_bot_store_v5__ = previousStore;
         store.close();
     }
 });
