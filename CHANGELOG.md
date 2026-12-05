@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.1 — 2026-12-05
+
+- **Cards and files on the @mention itself are no longer lost:** in group chats and channel threads, Teams delivers an @mention without a card added with a message extension (an empty placeholder) and sometimes without its files. The read on @mention now takes them from the message's Graph copy, adds them to the archived message (not marked as edited) and gives them to the agent with the request.
+
 ## 1.4.0 — 2026-12-05
 
 - **Bind a group chat or channel to an Enconvo Project:** `/project` lists Projects, `/project <number or name>` binds the group chat, or the whole channel (every thread), so the Project's Lead answers there, and `/project off` unbinds. The Lead must be in **Allowed agents**; `/status` shows a **Project** line. See `docs/conversations.md`.

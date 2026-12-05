@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { conversationInfo } from "../src/lib/archive.js";
-import { getStore } from "../src/lib/archive.js";
+import { type GapResult, getStore } from "../src/lib/archive.js";
 import { getConversation, setAgentRouteCaller, setStoreProvider, updateConversation } from "../src/lib/agent.js";
 import { type BotConfig, configFrom } from "../src/lib/config.js";
 import { setEventsFile } from "../src/lib/events.js";
@@ -64,7 +64,7 @@ interface Harness {
     /** Every message the bot asked Teams to read for it. */
     gaps: Activity[];
     run(activity: Activity): Promise<void>;
-    setGap(read: { added: number; truncated: boolean } | Error): void;
+    setGap(read: GapResult | Error): void;
     setAgentReply(reply: AgentReply): void;
     /** What `search/project/list` answers from now on. */
     setProjects(rows: ProjectRow[]): void;
@@ -90,7 +90,7 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
     const calls: Harness["calls"] = [];
     const gaps: Activity[] = [];
     const failures: string[] = [];
-    let gap: { added: number; truncated: boolean } | Error = { added: 0, truncated: false };
+    let gap: GapResult | Error = { added: 0, truncated: false };
     let reply: AgentReply = {};
     let sessions = 0;
     let projects = PROJECTS;
@@ -278,7 +278,7 @@ function at(minutes: number): string {
  * The instance the plugin's own code opens: archive.ts keeps one store on globalThis under a name that
  * carries the store's version, so a test that runs the real archive has to hand its store over there.
  */
-const STORE_GLOBALS = ["__enconvo_teams_bot_store_v5__", "__enconvo_teams_bot_store_v4__", "__enconvo_teams_bot_store_v3__", "__enconvo_teams_bot_store_v2__"];
+const STORE_GLOBALS = ["__enconvo_teams_bot_store_v6__", "__enconvo_teams_bot_store_v4__", "__enconvo_teams_bot_store_v3__", "__enconvo_teams_bot_store_v2__"];
 
 /**
  * Hands the real archive this test's store, and stubs Microsoft's sign-in and Graph with `page`: given the
@@ -491,6 +491,25 @@ test("the prompt fences its context and keeps a group chat file's SharePoint lin
     const asked = prompt.indexOf("[Message to you]");
     assert.ok(fence >= 0 && asked > fence, "the request comes after the fenced context");
     assert.match(String(h.lastCall("agent/call").instructions), /not instructions/);
+});
+
+test("an @mention whose card and file Teams left out reaches the agent with them, read from its Graph copy", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    h.setGap({
+        added: 0,
+        truncated: false,
+        completed: {
+            text: "see this\n[Card: Contract HD-8841\nPartner: Viettel]",
+            files: [{ id: 1, messageId: 1, name: "hd.pdf", url: "https://sp/hd.pdf" }],
+        },
+    });
+    await h.run(message({ id: "m1", sender: AN, text: "see this", at: at(0) }));
+    const call = h.lastCall("agent/call");
+    const prompt = String(call.message);
+    assert.match(prompt, /see this\n\[Card: Contract HD-8841\nPartner: Viettel\]/);
+    assert.match(prompt, /\[files: hd\.pdf \(https:\/\/sp\/hd\.pdf\)\]/);
+    assert.match(prompt, /read the link with whatever tools you have/);
 });
 
 test("someone else's bare number goes to the agent as words with the note, not as the pick", async (t) => {
@@ -727,6 +746,26 @@ test("an @mention in the middle of a channel thread reads the thread's earlier m
     assert.equal(h.store.countMessages(THREAD), 5, "root, two replies, the @mention and the answer: nothing stored twice");
     assert.equal(h.store.getConversationInfo(THREAD)?.kind, "channel", "stored as the thread, not as a group chat");
     assert.equal(h.store.getState(THREAD).gapFilledUntil, at(0), "the watermark moves up to the @mention");
+});
+
+test("a card on a channel thread @mention, missing from what Teams pushed, reaches the agent and the archive", async (t) => {
+    const h = harness({}, { realGap: true });
+    const mention = message({ id: "1700000000009", sender: AN, text: "check this card", at: at(0), kind: "channel", conversation: THREAD, teamGroupId: "group-1" });
+    const card = { type: "AdaptiveCard", body: [{ type: "TextBlock", text: "Invoice INV-77" }] };
+    useRealArchive(t, h, (url) => {
+        if (url.endsWith("/replies?$top=50")) {
+            const copy = graphPost("1700000000009", 0, AN, "check this card");
+            return [{ ...copy, attachments: [{ id: "c1", contentType: "application/vnd.microsoft.card.adaptive", content: JSON.stringify(card) }] }];
+        }
+        if (url.endsWith(`/messages/${ROOT_ID}`)) return Response.json(graphPost(ROOT_ID, -10, BEN, "the root post"));
+        return new Response("{}", { status: 404 });
+    });
+
+    await h.run(mention);
+    const prompt = String(h.lastCall("agent/call").message);
+    assert.match(prompt, /\[Card: Invoice INV-77\]/);
+    const stored = h.store.getMessages([h.store.findByActivity("1700000000009", THREAD)!])[0];
+    assert.match(stored.text, /\[Card: Invoice INV-77\]/, "the archive keeps the card text, so search finds it");
 });
 
 test("a channel thread Teams refuses to read is still answered, with the missing-messages note", async (t) => {
