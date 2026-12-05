@@ -471,14 +471,21 @@ export class Store {
         return row ? Number(row.id) : undefined;
     }
 
-    editMessage(id: number, text: string, raw?: unknown): void {
+    /**
+     * Replaces a message's text (and raw activity). `edited: false` is for filling in what Teams left out of
+     * a delivery, which is not an edit: the edited mark stays as it was.
+     */
+    editMessage(id: number, text: string, raw?: unknown, options: { edited?: boolean } = {}): void {
+        const edited = options.edited ?? true;
         this.transaction(() => {
             const row = this.db.prepare("SELECT sender_name, chunk_id FROM messages WHERE id = ?").get(id) as Row | undefined;
             if (!row) return;
             this.db
                 // Clearing the deleted mark makes a message restored in Teams (undeleteMessage) visible again.
-                .prepare("UPDATE messages SET text = ?, norm = ?, edited_at = ?, raw = COALESCE(?, raw), deleted_at = NULL WHERE id = ?")
-                .run(text, normalize(`${row.sender_name} ${text}`), nowIso(), raw === undefined ? null : JSON.stringify(raw), id);
+                .prepare(
+                    "UPDATE messages SET text = ?, norm = ?, edited_at = COALESCE(?, edited_at), raw = COALESCE(?, raw), deleted_at = NULL WHERE id = ?",
+                )
+                .run(text, normalize(`${row.sender_name} ${text}`), edited ? nowIso() : null, raw === undefined ? null : JSON.stringify(raw), id);
             this.dropChunk(row.chunk_id as number | null);
         });
     }

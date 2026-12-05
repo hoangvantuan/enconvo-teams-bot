@@ -367,7 +367,9 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
     const saveReply = deps.recordReply ?? recordReply;
     const readGap = deps.fillChatGap ?? fillChatGap;
     const archive = store();
-    const { id: messageId, info, files } = await record(credentials, activity);
+    const { id: messageId, info, files: delivered } = await record(credentials, activity);
+    // The gap read below may add what Teams left out of this message: its cards and files.
+    let files = delivered;
     // Only a failed send counts as a reply the person never saw; a failed archive write after it does not.
     let sendError: string | undefined;
     const reply = async (text: string) => {
@@ -394,7 +396,7 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
     }
     if (!text && !files.length && kind === "personal") return;
     // A bare @mention in a group or channel asks the bot to act on the messages before it.
-    const said = text || (files.length ? "(sent the attached files)" : MENTION_ONLY);
+    let said = text || (files.length ? "(sent the attached files)" : MENTION_ONLY);
 
     const command = parseCommand(text);
     if (command) {
@@ -451,6 +453,11 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
             gapFacts.added = gap.added;
             gapFacts.truncated = gap.truncated || undefined;
             if (gap.added) log("INFO", `Read ${gap.added} missed ${placeLong} messages from Teams`);
+            if (gap.completed) {
+                said = gap.completed.text || said;
+                files = gap.completed.files;
+                log("INFO", `Added what Teams left out of the @mention (cards, ${files.length} files) from its Graph copy`);
+            }
             if (gap.truncated) {
                 gapNote = missingNote(key, `some older messages of this ${place} were not read (the read limit, or Teams refused).`);
             }
