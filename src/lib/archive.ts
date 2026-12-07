@@ -7,6 +7,7 @@ import fs from "fs";
 import path from "path";
 import { type BackfillDeps, fillGapsTick, GAP_START, gapCursorAfter, mergeGapCursor } from "./backfill.js";
 import { DATA_DIR, log } from "./config.js";
+import { sweepFileCache } from "./filecache.js";
 import { type Credentials, downloadAttachment, getTeamChannels, readChatMessages, readThreadMessages } from "./connector.js";
 import { type ConversationInfo, fuseRankings, isoTime, type SearchFilters, Store, type StoredFile, type StoredMessage } from "./store.js";
 import {
@@ -462,7 +463,7 @@ interface WorkerState {
     lastErrorLogAt: number;
     /** When the last failure of a background gap read was logged; one line an hour is enough. */
     lastGapErrorLogAt: number;
-    retention: { messageDays: number; fileDays: number };
+    retention: { messageDays: number; fileDays: number; cacheDays?: number };
     /** What the background gap reads use; without credentials the worker only indexes and purges. */
     options: ArchiveWorkerOptions;
     /** When the pass before this one ended; unset until the first one. */
@@ -569,6 +570,8 @@ async function workOnce(): Promise<void> {
             if (result.messages || result.files.length) {
                 log("INFO", `Retention removed ${result.messages} messages and ${result.files.length} file copies`);
             }
+            const cached = sweepFileCache(worker.retention.cacheDays ?? 0);
+            if (cached) log("INFO", `Removed ${cached} cached copies of linked files not used for ${worker.retention.cacheDays} days`);
         }
     } catch (error) {
         if (Date.now() - worker.lastErrorLogAt > 3_600_000) {
@@ -588,7 +591,7 @@ async function workOnce(): Promise<void> {
  * The options are optional: without them, as 1.2 called this, the worker only indexes and purges.
  */
 export function startArchiveWorker(
-    retention: { messageDays: number; fileDays: number },
+    retention: { messageDays: number; fileDays: number; cacheDays?: number },
     options: ArchiveWorkerOptions = {},
 ): void {
     const worker = workerState();

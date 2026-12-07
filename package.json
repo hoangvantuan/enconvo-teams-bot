@@ -96,6 +96,13 @@
           "default": 90
         },
         {
+          "name": "file_cache_days",
+          "type": "number",
+          "title": "Cache linked files (days)",
+          "description": "SharePoint and OneDrive files shared as links are copied to this computer through Enconvo's Microsoft 365 connector and handed to the agent as files. The copy is checked for a newer version every time and fetched again only when the file changed. A copy unused this many days is deleted. 0 hands over links only.",
+          "default": 30
+        },
+        {
           "name": "session_idle_hours",
           "type": "number",
           "title": "New chat after idle hours",

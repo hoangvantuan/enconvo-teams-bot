@@ -41,6 +41,8 @@ export interface BotConfig {
     messageRetentionDays: number;
     /** Days to keep downloaded files; 0 keeps them for good. */
     fileRetentionDays: number;
+    /** Days a local copy of a linked SharePoint or OneDrive file is kept unused; 0 turns the copies off. */
+    fileCacheDays: number;
     /** Start a new agent chat after this many idle hours; 0 never does. */
     sessionIdleHours: number;
 }
@@ -97,6 +99,7 @@ export function configFrom(raw: Record<string, unknown>): BotConfig {
                 : 0,
         messageRetentionDays: days(raw.message_retention_days, 0),
         fileRetentionDays: days(raw.file_retention_days, 90),
+        fileCacheDays: days(raw.file_cache_days, 30),
         sessionIdleHours: Number.isFinite(idleHours) && idleHours > 0 ? idleHours : 0,
     };
 }

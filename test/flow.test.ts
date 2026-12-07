@@ -16,6 +16,7 @@ import { type GapResult, getStore } from "../src/lib/archive.js";
 import { getConversation, setAgentRouteCaller, setStoreProvider, setTurnTimeout, updateConversation } from "../src/lib/agent.js";
 import { type BotConfig, configFrom } from "../src/lib/config.js";
 import { setEventsFile } from "../src/lib/events.js";
+import { setFileCacheDir } from "../src/lib/filecache.js";
 import { handleChange, handleMessage, setDeps, setTransport } from "../src/lib/server.js";
 import { type ConversationInfo, Store } from "../src/lib/store.js";
 import { type Activity, cleanText, mentionsBot } from "../src/lib/teams.js";
@@ -73,6 +74,7 @@ interface Harness {
     /** Makes the next call of that route fail, once. */
     /** The next call of the route fails: by default as Enconvo answers a chat that is gone; "hang" never answers. */
     failNext(route: string, how?: string): void;
+    setLinkedFile(file: { cTag: string } | undefined): void;
     lastCall(route: string): Record<string, unknown>;
     /** Every line the bot wrote to the events file, parsed. */
     events(): Array<Record<string, unknown>>;
@@ -93,6 +95,8 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
     const failures: Array<{ route: string; how?: string }> = [];
     let gap: GapResult | Error = { added: 0, truncated: false };
     let reply: AgentReply = {};
+    /** The file version the fake Microsoft 365 connector reports; undefined: the route is unknown, as when it is not installed. */
+    let linkedFile: { cTag: string } | undefined;
     let sessions = 0;
     let projects = PROJECTS;
     let leads = LEADS;
@@ -174,6 +178,10 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
             sessions += 1;
             return { sessionId: `s-answer-${sessions}`, status: "completed", answer: "noted" };
         }
+        if (route === "mcp/tools/call" && linkedFile) {
+            const data = { "@microsoft.graph.downloadUrl": `${String(params.sharing_url)}?download`, cTag: linkedFile.cTag, drive_id: "b!d", item_id: String(params.sharing_url), name: path.basename(String(params.sharing_url)), size: 5 };
+            return { content: [{ type: "text", text: JSON.stringify({ successful: true, data, error: null }) }] };
+        }
         if (route === "search/project/list") return { projects: projects.map((row) => ({ path: `/work/${row.id}`, exists: true, ...row })) };
         if (route === "agent/team/leads") return { leads };
         if (route === "search/create_chat_session") {
@@ -200,6 +208,9 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
         },
         setAgentReply: (next) => {
             reply = next;
+        },
+        setLinkedFile: (next) => {
+            linkedFile = next;
         },
         setProjects: (rows) => {
             projects = rows;
@@ -1507,4 +1518,60 @@ test("a turn whose answer cannot be awaited still keeps the chat and clears the 
     assert.equal(h.lastCall("agent/call").sessionId, saved);
     assert.doesNotMatch(prompt, /was edited/, "the edit is not told twice");
     assert.doesNotMatch(prompt, /which plan\?/, "messages the agent already has are not sent again");
+});
+
+test("a SharePoint file reaches the agent as a current local copy, fetched again only when it changed", async (t) => {
+    const h = harness();
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), "flow-cache-"));
+    const realFetch = globalThis.fetch;
+    let downloads = 0;
+    let content = "one";
+    globalThis.fetch = (async () => {
+        downloads += 1;
+        return new Response(content);
+    }) as typeof fetch;
+    setFileCacheDir(cache);
+    t.after(() => {
+        globalThis.fetch = realFetch;
+        setFileCacheDir(undefined);
+        fs.rmSync(cache, { recursive: true, force: true });
+        h.close();
+    });
+    const LINK = "https://contoso.sharepoint.com/sites/team/Shared%20Documents/plan.txt";
+    const ask = (id: string, minute: number, attachments?: MessageOptions["attachments"]) =>
+        h.run(message({ id, sender: AN, text: "read the plan", at: at(minute), attachments }));
+
+    h.setLinkedFile({ cTag: "v1" });
+    await ask("m1", 0, [{ name: "plan.txt", contentUrl: LINK }]);
+    let call = h.lastCall("agent/call");
+    const [copy] = call.context_files as string[];
+    assert.equal(path.basename(copy), "plan.txt");
+    assert.equal(fs.readFileSync(copy, "utf8"), "one");
+    assert.doesNotMatch(String(call.message), /read the link with whatever tools you have/, "the agent has the file, not a link");
+    assert.equal(h.store.getMessages([1])[0].files?.[0].path ?? null, null, "the archive keeps the link, not the copy");
+
+    // The file changes in SharePoint: the next time it reaches the agent, its new version is fetched.
+    content = "two";
+    h.setLinkedFile({ cTag: "v2" });
+    await ask("m2", 1, [{ name: "plan.txt", contentUrl: LINK }]);
+    call = h.lastCall("agent/call");
+    assert.equal(fs.readFileSync((call.context_files as string[])[0], "utf8"), "two");
+    await ask("m3", 2, [{ name: "plan.txt", contentUrl: LINK }]);
+    assert.equal(downloads, 2, "the unchanged third time comes from the cache");
+
+    // Without the connector, the agent gets the stale copy with a note, and the link.
+    h.setLinkedFile(undefined);
+    await ask("m4", 3, [{ name: "plan.txt", contentUrl: LINK }]);
+    call = h.lastCall("agent/call");
+    assert.equal(fs.readFileSync((call.context_files as string[])[0], "utf8"), "two");
+    assert.match(String(call.message), /plan\.txt could not be checked for a newer version/);
+});
+
+test("with the cache set to 0 a SharePoint file stays a link and the connector is not asked", async (t) => {
+    const h = harness({ file_cache_days: 0 });
+    t.after(() => h.close());
+    h.setLinkedFile({ cTag: "v1" });
+    await h.run(message({ id: "m1", sender: AN, text: "read", at: at(0), attachments: [{ name: "plan.txt", contentUrl: "https://contoso.sharepoint.com/plan.txt" }] }));
+    assert.equal(h.calls.filter((call) => call.route === "mcp/tools/call").length, 0);
+    assert.match(String(h.lastCall("agent/call").message), /plan\.txt \(https:\/\/contoso\.sharepoint\.com\/plan\.txt\)/);
 });

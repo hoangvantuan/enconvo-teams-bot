@@ -6,9 +6,10 @@ import { AuthError, tokenKind, verifyBotFrameworkToken } from "./auth.js";
 import { resumeGapReads } from "./backfill.js";
 import { type BotConfig, loadConfig, log, missingSettings } from "./config.js";
 import { recordEvent, shortError } from "./events.js";
+import { type CachedCopy, cachedCopy, isCacheable, logCachedCopy } from "./filecache.js";
 import { checkMessageAccess, type ConversationRef, type Credentials, getBotToken, sendText, sendTyping } from "./connector.js";
 import { bindingKey, findProject, listProjects, pickProject, projectLead } from "./projects.js";
-import type { Binding, ConversationInfo, PendingChange, StoredMessage } from "./store.js";
+import type { Binding, ConversationInfo, PendingChange, StoredFile, StoredMessage } from "./store.js";
 import {
     type Activity,
     type BotCommand,
@@ -329,6 +330,40 @@ function missingNote(key: string, what: string): string {
 const FILE_LINK_NOTE =
     "[Note: a file shown as name (link) is not stored here: read the link with whatever tools you have, and if you cannot read it, say so and give the link.]";
 
+/**
+ * Local copies of the SharePoint and OneDrive files about to reach the agent, current as of now (see
+ * filecache.ts). `apply` hands back the files with the copy as their path, so the agent gets each as a
+ * file instead of a link; a file without a copy keeps its link. The copies are never written to the
+ * archive: its paths are the bot's own downloads, which retention deletes.
+ */
+async function linkedFileCopies(
+    config: BotConfig,
+    candidates: StoredFile[],
+): Promise<{ apply: (files: StoredFile[]) => StoredFile[]; notes: string[] }> {
+    const urls = [...new Set(candidates.filter((f) => !f.path && isCacheable(f.url)).map((f) => f.url!))].slice(-CONTEXT_MAX_FILES);
+    if (!config.fileCacheDays || !urls.length) return { apply: (files) => files, notes: [] };
+    const named = new Map(candidates.map((f) => [f.url, f.name]));
+    const copies = new Map<string, CachedCopy>();
+    await Promise.all(
+        urls.map(async (url) => {
+            const copy = await cachedCopy(url, named.get(url) ?? "file");
+            logCachedCopy(named.get(url) ?? "file", copy);
+            copies.set(url, copy);
+        }),
+    );
+    const notes = urls
+        .filter((url) => copies.get(url)?.status === "stale")
+        .map((url) => `[Note: ${named.get(url)} could not be checked for a newer version; the attached copy was saved ${copies.get(url)!.savedAt}. Its link: ${url}]`);
+    return {
+        apply: (files) =>
+            files.map((f) => {
+                const copy = f.url && !f.path ? copies.get(f.url) : undefined;
+                return copy?.path ? { ...f, path: copy.path } : f;
+            }),
+        notes,
+    };
+}
+
 function toContextMessage(message: StoredMessage): ContextMessage {
     return {
         from: message.senderName,
@@ -504,9 +539,11 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
         agentId = agent;
         // 1:1 chats have one speaker, so there is nothing unseen to add.
         const window = kind === "personal" ? undefined : archive.contextSince(key, conversation.contextFromId, messageId, CONTEXT_MAX_CHARS);
-        const unseen: StoredMessage[] = window ?? [];
+        const copies = await linkedFileCopies(config, [...(window ?? []).flatMap((m) => m.files ?? []), ...files]);
+        const unseen: StoredMessage[] = (window ?? []).map((m) => (m.files?.length ? { ...m, files: copies.apply(m.files) } : m));
+        files = copies.apply(files);
         const skipped = window?.skipped ?? 0;
-        const notes: string[] = [];
+        const notes: string[] = [...copies.notes];
         if (gapNote) notes.push(gapNote);
         if (skipped) {
             notes.push(missingNote(key, `${skipped} earlier message${skipped === 1 ? "" : "s"} did not fit in this prompt.`));
@@ -851,7 +888,7 @@ export async function startBot(): Promise<BotStatus> {
     // The worker also reads what Teams never sent, which needs the Tenant ID: without it Graph refuses
     // every read, so handing it nothing keeps such a setup from failing a read every minute.
     startArchiveWorker(
-        { messageDays: config.messageRetentionDays, fileDays: config.fileRetentionDays },
+        { messageDays: config.messageRetentionDays, fileDays: config.fileRetentionDays, cacheDays: config.fileCacheDays },
         {
             ...(config.tenantId ? { credentials: credentialsOf(config) } : {}),
             autoFetchGroupContext: config.autoFetchGroupContext,
