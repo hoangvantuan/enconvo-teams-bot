@@ -104,8 +104,38 @@ export function chooseAgent(key: string, agent: string | undefined): void {
 
 export { type AgentRouteCaller, setAgentRouteCaller } from "./routes.js";
 
-function callRoute<T = CallResult>(route: string, params: Record<string, unknown>): Promise<T> {
-    return callAnyRoute<T>(route, params);
+/** A Local API call that did not answer in time; the call itself may still be running in Enconvo. */
+export class RouteTimeout extends Error {}
+
+let turnTimeoutMs = TURN_TIMEOUT_MS;
+
+/** Shortens the turn deadline in tests; undefined restores 30 minutes. */
+export function setTurnTimeout(ms: number | undefined): void {
+    turnTimeoutMs = ms ?? TURN_TIMEOUT_MS;
+}
+
+/**
+ * Every call is bounded: a Local API call that never answers would otherwise hold the conversation's
+ * queue for good, and no later message, edit or delete of that conversation would be handled.
+ */
+function callRoute<T = CallResult>(route: string, params: Record<string, unknown>, timeoutMs = turnTimeoutMs): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new RouteTimeout(`${route} did not answer within ${Math.round(timeoutMs / 1000)} s`)), timeoutMs);
+        timer.unref?.();
+    });
+    return Promise.race([callAnyRoute<T>(route, params), timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Whether a failed call says the saved chat is gone, the one failure a new chat fixes. Anything else
+ * (Enconvo restarting, a timeout, a refused call) keeps the chat: a new one would lose its history.
+ */
+export function chatIsGone(error: unknown): boolean {
+    if (error instanceof RouteTimeout) return false;
+    const text = error instanceof Error ? error.message : String(error);
+    // Enconvo answers 404 "No chat has the id <id>." on every agent/call route when the chat is gone.
+    return /no chat has the id|not found|no such chat|does not exist|HTTP 404/i.test(text);
 }
 
 /** The agents Enconvo offers, limited to the allowed ones when that list is set. */
@@ -127,11 +157,17 @@ function formatQuestion(question: AgentQuestion): { text: string; options: strin
 
 /** Waits for a running turn to finish or ask something. */
 async function settle(result: CallResult): Promise<CallResult> {
-    const deadline = Date.now() + TURN_TIMEOUT_MS;
+    const deadline = Date.now() + turnTimeoutMs;
     let current = result;
     while ((current.status === "running" || current.status === "queued") && !current.question) {
         if (!current.sessionId || Date.now() > deadline) break;
-        current = await callRoute("agent/call/read", { sessionId: current.sessionId, wait: true });
+        try {
+            current = await callRoute("agent/call/read", { sessionId: current.sessionId, wait: true }, Math.max(deadline - Date.now(), 1000));
+        } catch (error) {
+            // Past the deadline the turn ends as still running, like a read that answered "running".
+            if (error instanceof RouteTimeout) break;
+            throw error;
+        }
     }
     return current;
 }
@@ -263,6 +299,8 @@ export interface TurnInput {
     newChatPrompt?: (reason: NewChatReason) => string;
     /** Told how the turn went, for the events file; never throws into the turn. */
     report?: (report: TurnReport) => void;
+    /** Called once the agent has the message, before its answer is awaited. */
+    delivered?: () => void;
 }
 
 /** How one turn reached the agent and how it ended, as far as the events file goes. */
@@ -331,11 +369,29 @@ export async function runTurn(input: TurnInput, retried = false): Promise<string
     try {
         result = await sendTurn(plan, prompt, input);
     } catch (error) {
-        if (!plan.sessionId || retried) throw error;
-        // The saved chat may be gone; start a fresh one once, with the recap this time.
-        log("WARN", `Saved chat ${plan.sessionId} failed, starting a new one`, error);
+        if (!plan.sessionId || retried || !chatIsGone(error)) throw error;
+        // The saved chat is gone; start a fresh one once, with the recap this time.
+        log("WARN", `Saved chat ${plan.sessionId} is gone, starting a new one`, error);
         resetSession(input.key, "chatGone");
         return runTurn(input, true);
+    }
+    // The agent has the message: keep its chat and move the context marker now, so a failure while
+    // waiting for the answer neither opens another chat nor sends the same messages again.
+    if (result.sessionId) {
+        updateConversation(input.key, (current) => ({
+            ...current,
+            sessionId: result.sessionId,
+            agent: input.agent,
+            projectId: input.projectId,
+            lastActiveAt: new Date().toISOString(),
+            contextFromId: Math.max(current.contextFromId ?? 0, input.messageId),
+            closedChatReason: undefined,
+        }));
+    }
+    try {
+        input.delivered?.();
+    } catch {
+        // What the caller does on delivery must never break the turn.
     }
 
     result = await settle(result);
