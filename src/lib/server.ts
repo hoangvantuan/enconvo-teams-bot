@@ -367,9 +367,10 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
     const saveReply = deps.recordReply ?? recordReply;
     const readGap = deps.fillChatGap ?? fillChatGap;
     const archive = store();
-    const { id: messageId, info, files: delivered } = await record(credentials, activity);
-    // The gap read below may add what Teams left out of this message: its cards and files.
-    let files = delivered;
+    const { id: messageId, info, files: delivered, quotedFiles = [] } = await record(credentials, activity);
+    // The gap read below may add what Teams left out of this message: its cards and files. The files of a
+    // message it quotes go with it, so "read this" on a quoted file works.
+    let files = [...delivered, ...quotedFiles.filter((q) => !delivered.some((f) => f.id === q.id))];
     // Only a failed send counts as a reply the person never saw; a failed archive write after it does not.
     let sendError: string | undefined;
     const reply = async (text: string) => {
@@ -396,7 +397,9 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
     }
     if (!text && !files.length && kind === "personal") return;
     // A bare @mention in a group or channel asks the bot to act on the messages before it.
-    let said = text || (files.length ? "(sent the attached files)" : MENTION_ONLY);
+    // The archived text: cleanText with each quote swapped for the whole earlier message (see archive.ts).
+    const archived = archive.getMessages([messageId])[0]?.text ?? text;
+    let said = archived || (files.length ? "(sent the attached files)" : MENTION_ONLY);
 
     const command = parseCommand(text);
     if (command) {

@@ -96,12 +96,14 @@ function decodeEntities(text: string): string {
 /**
  * Plain text of a Teams message:
  * - removes the bot's own @mention, keeps other people's mentions as `@Name`
- * - turns a quoted reply (blockquote) into `> ` lines
+ * - turns a reply that quotes an earlier message into a `[Replying to …]` line first (see quotedReferences)
+ * - turns a forwarded message Teams sends as HTML into `[Forwarded message: …]`
+ * - turns any other quoted block (blockquote) into `> ` lines
  * - drops the remaining HTML
  * - adds the text of each card, code snippet and forwarded message attached (see attachmentText)
  */
 export function cleanText(activity: Activity): string {
-    let text = activity.text ?? "";
+    let text = (activity.text ?? "").replace(QUOTED_TAG, "");
     const botId = activity.recipient?.id;
     for (const entity of activity.entities ?? []) {
         if (entity.type !== "mention" || !entity.text) continue;
@@ -132,7 +134,88 @@ export function cleanText(activity: Activity): string {
         .join("\n")
         .replace(/\n{3,}/g, "\n\n")
         .trim();
-    return [plain, ...(activity.attachments ?? []).map(attachmentText)].filter(Boolean).join("\n");
+    const forwarded = forwardedFromHtml(activity);
+    let body = plain;
+    if (forwarded) {
+        // Teams sends a forward in a 1:1 chat as plain lines in `text`; only its HTML copy marks them as forwarded.
+        const at = body.lastIndexOf(forwarded);
+        if (at >= 0) body = (body.slice(0, at) + body.slice(at + forwarded.length)).replace(/\n{3,}/g, "\n\n").trim();
+    }
+    // A forward Graph describes (forwardedMessageReference) names its sender; the HTML copy does not.
+    const hasForwardReference = (activity.attachments ?? []).some((a) => a.contentType === "forwardedMessageReference");
+    return [
+        ...quotedReferences(activity).map((ref) => quoteLine(ref)),
+        body,
+        forwarded && !hasForwardReference ? `[Forwarded message: ${forwarded}]` : "",
+        ...(activity.attachments ?? []).map(attachmentText),
+    ]
+        .filter(Boolean)
+        .join("\n");
+}
+
+const QUOTED_TAG = /<quoted\b[^>]*\/?>/gi;
+
+/** An earlier message a reply quotes: its id, and what Teams shows of it (often cut short, or just an icon). */
+export interface QuoteReference {
+    id: string;
+    preview: string;
+    sender?: string;
+}
+
+/**
+ * The earlier messages a reply quotes. Teams pushes a quote as `<quoted messageId="…"/>` in the text,
+ * with its preview in the HTML copy; Graph sends it as a `messageReference` attachment. Both can come
+ * together (a push the gap read completed), so each message is listed once.
+ */
+export function quotedReferences(activity: Activity): QuoteReference[] {
+    const refs = new Map<string, QuoteReference>();
+    for (const attachment of activity.attachments ?? []) {
+        if (attachment.contentType !== "messageReference") continue;
+        const content = parseContent(attachment.content);
+        const id = content?.messageId === undefined ? undefined : String(content.messageId);
+        if (!id || refs.has(id)) continue;
+        const sender = content?.messageSender as { user?: GraphIdentity | null; application?: GraphIdentity | null } | undefined;
+        refs.set(id, {
+            id,
+            preview: typeof content?.messagePreview === "string" ? oneLine(content.messagePreview) : "",
+            sender: sender?.user?.displayName || sender?.application?.displayName || undefined,
+        });
+    }
+    const html = htmlCopy(activity);
+    for (const match of (activity.text ?? "").matchAll(/<quoted\b[^>]*\bmessageId="([^"]+)"/gi)) {
+        const id = match[1];
+        if (refs.has(id)) continue;
+        // <blockquote itemtype="http://schema.skype.com/Reply" itemid="ID">…<p itemprop="preview">…</p></blockquote>
+        const block = html.match(new RegExp(`<blockquote[^>]*schema\\.skype\\.com/Reply[^>]*itemid="${id}"[^>]*>([\\s\\S]*?)</blockquote>`, "i"))?.[1] ?? "";
+        const preview = block.match(/<p[^>]*itemprop="preview"[^>]*>([\s\S]*?)<\/p>/i)?.[1] ?? "";
+        refs.set(id, { id, preview: oneLine(preview.replace(/<[^>]+>/g, " ")) });
+    }
+    return [...refs.values()];
+}
+
+/** The line a quote stands as in a message's text. The archive swaps it for the whole earlier message when it has it. */
+export function quoteLine(ref: { sender?: string; preview: string }): string {
+    return `[Replying to ${ref.sender || "an earlier message"}: ${ref.preview || "(not shown)"}]`;
+}
+
+function oneLine(html: string): string {
+    return decodeEntities(html.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+}
+
+function htmlCopy(activity: Activity): string {
+    const html = (activity.attachments ?? []).find((a) => a.contentType === "text/html")?.content;
+    return typeof html === "string" ? html : "";
+}
+
+/** The text of a forward in the HTML copy Teams pushes (`<blockquote itemtype=".../Forward">`), as plain lines. */
+function forwardedFromHtml(activity: Activity): string {
+    const inner = htmlCopy(activity).match(/<blockquote[^>]*schema\.skype\.com\/Forward[^>]*>([\s\S]*?)<\/blockquote>/i)?.[1];
+    if (!inner) return "";
+    return decodeEntities(inner.replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>\s*<p>/gi, "\n").replace(/<[^>]+>/g, ""))
+        .split("\n")
+        .map((line) => line.replace(/[ \t]+/g, " ").trim())
+        .filter(Boolean)
+        .join("\n");
 }
 
 /** Graph sends an attachment's content as a JSON string, Teams activities as an object. */
@@ -176,7 +259,7 @@ function cardLines(node: unknown, lines: string[]): string[] {
 
 /**
  * The text of an attachment that carries some: an Adaptive Card, a code snippet or a forwarded message.
- * Files, Loop components and quotes (`messageReference`, undocumented) answer "".
+ * Files and Loop components answer ""; quotes (`messageReference`) are read by quotedReferences.
  */
 function attachmentText(attachment: Attachment): string {
     const type = attachment.contentType ?? "";
