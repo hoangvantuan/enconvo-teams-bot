@@ -44,6 +44,18 @@ function getTenantJwks(tenantId: string): Jwks {
 
 export class AuthError extends Error {}
 
+/**
+ * What kind of token an accepted request carried, without the token itself: which issuer, which app asked
+ * for it (`azp` / `appid`), and whether it names a serviceUrl. Logged once per kind, to learn what Teams
+ * really sends before the tenant path is narrowed (audit finding 1, 2026-12-07).
+ */
+export function tokenKind(payload: JWTPayload): string {
+    const issuer = payload.iss === BOT_FRAMEWORK_ISSUER ? "botframework" : `tenant (${payload.iss})`;
+    const app = (payload as { azp?: unknown; appid?: unknown }).azp ?? (payload as { appid?: unknown }).appid;
+    const hasServiceUrl = typeof payload.serviceurl === "string" || typeof payload.serviceUrl === "string";
+    return `issuer ${issuer}, app ${typeof app === "string" ? app : "none"}, serviceurl claim ${hasServiceUrl ? "yes" : "no"}`;
+}
+
 export async function verifyBotFrameworkToken(
     authorization: string | undefined,
     appId: string,

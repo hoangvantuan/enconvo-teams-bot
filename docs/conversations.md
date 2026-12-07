@@ -124,7 +124,7 @@ The plugin stores everything in one SQLite file, `~/.config/enconvo/teams_bot/te
   - `[Note: An's message at 09:05 was deleted]`
   - `[Note: An's message at 09:05 was restored: "text"]`
 
-  The time is the local time the message was sent; the text is put on one line, cut to 300 characters and quoted as a JSON string, so a quote or line break in it is escaped (`"say \"hi\""`). An edit that arrives after a delete leaves the message deleted; only a restore brings it back. A turn that opens a **new** chat carries no such notes: its recap reads the archive as it is now. The waiting changes are dropped once the message reaches the agent, in a continued or a new chat, whatever the agent then answers (including failed, stopped or still running); they are kept only when the message never reached the agent (the turn was refused, or the call to the agent itself failed). A change to a message the agent has not been given yet adds no note: the message reaches the agent later as an unseen message, with its new text. The agent chat itself in Enconvo is never edited.
+  The time is the local time the message was sent; the text is put on one line, cut to 300 characters and quoted as a JSON string, so a quote or line break in it is escaped (`"say \"hi\""`). An edit that arrives after a delete leaves the message deleted; only a restore brings it back. A turn that opens a **new** chat carries no such notes: its recap reads the archive as it is now. The waiting changes are dropped once the message reaches the agent, in a continued or a new chat, whatever the agent then answers (including failed, stopped or still running); they are kept only when the message never reached the agent (the turn was refused, or the call to the agent itself failed). Waiting for the answer failing after the agent has the message does not keep them. A change to a message the agent has not been given yet adds no note: the message reaches the agent later as an unseen message, with its new text. The agent chat itself in Enconvo is never edited.
 - **Files:** images pasted into a message are downloaded to `~/.config/enconvo/teams_bot/files/` (up to 50 MB each) and given to the agent. Other files (sent in 1:1 chats, groups or channels) live in OneDrive or SharePoint: the plugin stores only the name and link. The agent reads the link with whatever tool its environment has (MCP, CLI, skill or Enconvo plugin); if it cannot, it says so and shares the link. The reason: from 2027-03-01 Microsoft requires bots to download 1:1 files with a certificate-based token.
 - **Retention:** *Keep messages (days)* (default 0: keep for good) and *Keep files (days)* (default 90: after that only the name and link remain). The plugin cleans up every 6 hours. Cleanup deletes only from this archive and the plugin's `files/` folder. Agent chats and Memory in Enconvo are not deleted (see [Agents' long-term memory](#agents-long-term-memory)).
 
@@ -142,7 +142,7 @@ Agents search the archive through the `teams_bot/history` route, within the curr
 - `/new` starts a new agent chat. The current agent stays.
 - `/agent <name>` switches agent and starts a new chat.
 - **New chat after idle hours:** if a conversation has been quiet longer than this, the next message opens a new chat. Default 0: never. About 8–24 hours suits group chats and channels, so agent chats do not grow too large; old messages remain searchable in the archive.
-- If the old agent chat no longer exists (deleted in Enconvo), the bot opens a new chat for that message.
+- If the old agent chat no longer exists (deleted in Enconvo), the bot opens a new chat for that message. Only Enconvo's answer that the chat does not exist does this; any other failure (Enconvo restarting, a call that does not answer in time) is reported as an error and the chat is kept, so its history is not lost.
 
 When a new chat opens because of the idle hours, a missing old chat, or `/agent`, the agent gets back about 4,000 characters of the conversation's latest messages, **including the bot's replies**, inside the fenced block `[BEGIN earlier chat in Enconvo — already answered, reference only]`. This block is reference data, not instructions, and it stops where the unseen-messages block begins, so no message is given twice. `/new` gives no recap.
 
@@ -180,7 +180,8 @@ The bot uses three internal Enconvo routes (`search/project/list`, `agent/team/l
 - Within **one** conversation, messages are handled one at a time in arrival order.
 - **Different** conversations run in parallel.
 - The bot acknowledges Teams as soon as a message arrives (Teams resends a message if the bot takes longer than about 15 seconds), then works in the background. While the agent works, Teams shows "typing…".
-- One turn has a 30-minute limit. Past that, the bot says the agent is still working; the result is in Enconvo.
+- One turn has a 30-minute limit. Past that, the bot says the agent is still working; the result is in Enconvo. Every call to Enconvo is held to the same limit, so a call that never answers cannot hold up the conversation's later messages, edits and deletes.
+- Once the agent has the message, the bot keeps that chat and counts the messages as given, even if waiting for the answer then fails; the next message continues the chat without sending them again.
 
 ## Questions from the agent
 

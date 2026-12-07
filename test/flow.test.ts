@@ -13,7 +13,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { conversationInfo } from "../src/lib/archive.js";
 import { type GapResult, getStore } from "../src/lib/archive.js";
-import { getConversation, setAgentRouteCaller, setStoreProvider, updateConversation } from "../src/lib/agent.js";
+import { getConversation, setAgentRouteCaller, setStoreProvider, setTurnTimeout, updateConversation } from "../src/lib/agent.js";
 import { type BotConfig, configFrom } from "../src/lib/config.js";
 import { setEventsFile } from "../src/lib/events.js";
 import { handleChange, handleMessage, setDeps, setTransport } from "../src/lib/server.js";
@@ -71,7 +71,8 @@ interface Harness {
     /** What `agent/team/leads` answers from now on. */
     setLeads(rows: LeadRow[]): void;
     /** Makes the next call of that route fail, once. */
-    failNext(route: string): void;
+    /** The next call of the route fails: by default as Enconvo answers a chat that is gone; "hang" never answers. */
+    failNext(route: string, how?: string): void;
     lastCall(route: string): Record<string, unknown>;
     /** Every line the bot wrote to the events file, parsed. */
     events(): Array<Record<string, unknown>>;
@@ -89,7 +90,7 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
     const sent: string[] = [];
     const calls: Harness["calls"] = [];
     const gaps: Activity[] = [];
-    const failures: string[] = [];
+    const failures: Array<{ route: string; how?: string }> = [];
     let gap: GapResult | Error = { added: 0, truncated: false };
     let reply: AgentReply = {};
     let sessions = 0;
@@ -157,10 +158,11 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
     });
     setAgentRouteCaller(async (route, params) => {
         calls.push({ route, params });
-        const failed = failures.indexOf(route);
+        const failed = failures.findIndex((failure) => failure.route === route);
         if (failed >= 0) {
-            failures.splice(failed, 1);
-            throw new Error(`${route} failed: the saved chat is gone`);
+            const [{ how }] = failures.splice(failed, 1);
+            if (how === "hang") return new Promise(() => undefined);
+            throw new Error(`${route} failed: ${how ?? `No chat has the id ${String(params.sessionId ?? "?")}.`}`);
         }
         if (route === "im_channels/agent_list_dropdown") {
             return [
@@ -205,8 +207,8 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
         setLeads: (rows) => {
             leads = rows;
         },
-        failNext: (route) => {
-            failures.push(route);
+        failNext: (route, how) => {
+            failures.push({ route, how });
         },
         lastCall: (route) => {
             const found = calls.filter((call) => call.route === route).at(-1);
@@ -951,7 +953,7 @@ test("a failed gap read and a failed agent call are told apart in the turn event
     await h.run(message({ id: "m3", sender: AN, text: "third time", at: at(2) }));
     const [first, second, third] = h.events().filter((e) => e.type === "turn");
     assert.equal(first.outcome, "error");
-    assert.match(String(first.error), /saved chat is gone/);
+    assert.match(String(first.error), /No chat has the id/);
     assert.equal(second.outcome, "answered");
     assert.equal(third.gap_failed, true);
     assert.equal(third.notes, 1);
@@ -1448,4 +1450,61 @@ test("a failed turn keeps the queued changes; a new chat gets the archive instea
     assert.doesNotMatch(prompt, /was edited/);
     assert.match(prompt, /An: plan B/);
     assert.deepEqual(getConversation(KEY).pendingChanges ?? [], []);
+});
+
+test("a saved chat that fails for another reason is kept, not replaced by a new one", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "question one", at: at(0) }));
+    const saved = getConversation(KEY).sessionId;
+    assert.ok(saved);
+    h.failNext("agent/call", "Enconvo is restarting");
+    await h.run(message({ id: "m2", sender: AN, text: "question two", at: at(1) }));
+    const [, turn] = h.events().filter((e) => e.type === "turn");
+    assert.equal(turn.outcome, "error");
+    assert.notEqual(turn.retried_new_chat, true);
+    assert.equal(getConversation(KEY).sessionId, saved, "the chat and its history are kept");
+    await h.run(message({ id: "m3", sender: AN, text: "question three", at: at(2) }));
+    assert.equal(h.lastCall("agent/call").sessionId, saved, "the next message continues the same chat");
+});
+
+test("an agent call that never answers ends the turn and frees the conversation for the next message", async (t) => {
+    const h = harness();
+    t.after(() => {
+        setTurnTimeout(undefined);
+        h.close();
+    });
+    setTurnTimeout(50);
+    h.failNext("agent/call", "hang");
+    await h.run(message({ id: "m1", sender: AN, text: "question one", at: at(0) }));
+    const [first] = h.events().filter((e) => e.type === "turn");
+    assert.equal(first.outcome, "error");
+    assert.match(String(first.error), /did not answer/);
+    await h.run(message({ id: "m2", sender: AN, text: "question two", at: at(1) }));
+    const [, second] = h.events().filter((e) => e.type === "turn");
+    assert.equal(second.outcome, "answered");
+});
+
+test("a turn whose answer cannot be awaited still keeps the chat and clears the notes the agent got", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "plan A", at: at(0) }));
+    handleChange(change("m1", "editMessage", "plan B"));
+    // The agent takes the message and is still working; reading its answer then fails.
+    h.setAgentReply({ status: "running", answer: undefined });
+    h.failNext("agent/call/read", "Enconvo is restarting");
+    await h.run(message({ id: "m2", sender: AN, text: "which plan?", at: at(5) }));
+    h.setAgentReply({});
+    const [, turn] = h.events().filter((e) => e.type === "turn");
+    assert.equal(turn.outcome, "error");
+    const conversation = getConversation(KEY);
+    // The fake agent answers each continued call with a new id; m2's call answered s-2.
+    const saved = "s-2";
+    assert.equal(conversation.sessionId, saved, "the chat the agent answered from is kept");
+    assert.deepEqual(conversation.pendingChanges ?? [], [], "the agent was told about the edit");
+    await h.run(message({ id: "m3", sender: AN, text: "and now?", at: at(6) }));
+    const prompt = String(h.lastCall("agent/call").message);
+    assert.equal(h.lastCall("agent/call").sessionId, saved);
+    assert.doesNotMatch(prompt, /was edited/, "the edit is not told twice");
+    assert.doesNotMatch(prompt, /which plan\?/, "messages the agent already has are not sent again");
 });

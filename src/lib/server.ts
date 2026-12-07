@@ -2,7 +2,7 @@ import { randomUUID } from "crypto";
 import http from "http";
 import { chooseAgent, getConversation, listAgents, type NewChatReason, planTurn, resetSession, runTurn, store, type TurnReport, updateConversation } from "./agent.js";
 import { type AppliedChange, closeStore, fillChatGap, recordChange, recordIncoming, recordReply, startArchiveWorker, stopArchiveWorker } from "./archive.js";
-import { AuthError, verifyBotFrameworkToken } from "./auth.js";
+import { AuthError, tokenKind, verifyBotFrameworkToken } from "./auth.js";
 import { resumeGapReads } from "./backfill.js";
 import { type BotConfig, loadConfig, log, missingSettings } from "./config.js";
 import { recordEvent, shortError } from "./events.js";
@@ -37,6 +37,9 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const TYPING_INTERVAL_MS = 3000;
 /** How much unseen conversation the agent gets with a mention; older messages it searches for. */
 const CONTEXT_MAX_CHARS = 8000;
+/** Token kinds already logged (see tokenKind); once per kind per listener. */
+const seenTokenKinds = new Set<string>();
+
 /** How much of the earlier chat a new agent chat is given back, so "as we said" still means something. */
 const RECAP_MAX_CHARS = 4000;
 const CONTEXT_MAX_FILES = 10;
@@ -579,16 +582,18 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
                 report = facts;
                 noteCount = (facts.chat === "continued" ? turnNotes : notes).length;
             },
+            // The agent has the message now, in the continued chat or a new one: the changes are told,
+            // even when waiting for its answer fails later. A failed write must not turn the turn into
+            // an error; the notes come again next turn.
+            delivered: () => {
+                if (!pendingChanges.length) return;
+                try {
+                    clearPendingChanges(key, pendingChanges);
+                } catch (error) {
+                    log("WARN", "Could not clear the edit and delete notes the agent was given", error);
+                }
+            },
         });
-        // The agent has the message now, in the continued chat or a new one: the changes are told.
-        // A failed write must not turn the agent's answer into an error; the notes come again next turn.
-        if (pendingChanges.length) {
-            try {
-                clearPendingChanges(key, pendingChanges);
-            } catch (error) {
-                log("WARN", "Could not clear the edit and delete notes the agent was given", error);
-            }
-        }
     } catch (error) {
         callError = shortError(error);
         if (error instanceof TurnRefused) {
@@ -752,7 +757,12 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse): P
     }
 
     try {
-        await verifyBotFrameworkToken(req.headers.authorization, config.appId, config.tenantId, activity.serviceUrl);
+        const payload = await verifyBotFrameworkToken(req.headers.authorization, config.appId, config.tenantId, activity.serviceUrl);
+        const kind = tokenKind(payload);
+        if (!seenTokenKinds.has(kind)) {
+            seenTokenKinds.add(kind);
+            log("INFO", `Accepted a request token: ${kind}`);
+        }
     } catch (error) {
         log("WARN", `Rejected a request without a valid Bot Framework token from ${req.socket.remoteAddress}`, error);
         res.writeHead(error instanceof AuthError ? 401 : 500).end();

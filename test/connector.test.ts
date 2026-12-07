@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MAX_RETRY_WAIT_MS, PAGE_DELAY_MS, readChatMessages, readThreadMessages } from "../src/lib/connector.ts";
+import { MAX_RETRY_WAIT_MS, mayDownload, needsBotToken, PAGE_DELAY_MS, readChatMessages, readThreadMessages } from "../src/lib/connector.ts";
 
 const credentials = { appId: "app", appPassword: "secret", tenantId: "tenant" };
 const message = (minute: number) => ({ id: String(minute), createdDateTime: `2026-12-03T10:${String(minute).padStart(2, "0")}:00.5Z` });
@@ -225,4 +225,16 @@ test("readThreadMessages keeps the replies when the root cannot be read", async 
 
 test("readThreadMessages needs the Tenant ID", async () => {
     await assert.rejects(readThreadMessages({ ...credentials, tenantId: "" }, thread, { limit: 5, includeRoot: true }), /Tenant ID/);
+});
+
+test("only the Bot Connector's own hosts get the bot token, and only https names are fetched", () => {
+    assert.equal(needsBotToken("https://smba.trafficmanager.net/emea/v3/attachments/x/views/original"), true);
+    assert.equal(needsBotToken("https://api.botframework.com/x"), true);
+    assert.equal(needsBotToken("https://eviltrafficmanager.net/x"), false, "no leading dot, no token");
+    assert.equal(needsBotToken("https://evil.trafficmanager.net/x"), false, "anyone can create a trafficmanager name");
+    assert.equal(needsBotToken("http://smba.trafficmanager.net/x"), false, "never over plain http");
+    assert.equal(mayDownload("https://contoso.sharepoint.com/a.png"), true);
+    for (const url of ["http://example.com/a.png", "https://127.0.0.1/a", "https://10.0.0.5/a", "https://[::1]/a", "https://localhost/a", "https://printer.local/a", "file:///etc/passwd"]) {
+        assert.equal(mayDownload(url), false, url);
+    }
 });

@@ -307,11 +307,33 @@ export async function getTeamChannels(
     return { teamName: details.name, aadGroupId: details.aadGroupId, channels };
 }
 
-/** Hosts whose attachment URLs need the bot's own token. */
-function needsBotToken(url: string): boolean {
+/**
+ * Hosts whose attachment URLs need the bot's own token: the Bot Connector's, named exactly. Anyone can
+ * create a name under trafficmanager.net, so only smba.trafficmanager.net gets the token.
+ */
+export function needsBotToken(url: string): boolean {
     try {
-        const host = new URL(url).hostname;
-        return host.endsWith(".botframework.com") || host.endsWith("trafficmanager.net");
+        const parsed = new URL(url);
+        if (parsed.protocol !== "https:") return false;
+        return parsed.hostname === "smba.trafficmanager.net" || parsed.hostname.endsWith(".botframework.com");
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Whether the bot may fetch an attachment URL at all: https to a named host, never an IP address or this
+ * computer, so a message cannot make the bot reach the local network. (A name that resolves to a private
+ * address is not caught.)
+ */
+export function mayDownload(url: string): boolean {
+    try {
+        const { protocol, hostname } = new URL(url);
+        if (protocol !== "https:") return false;
+        const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+        if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) return false;
+        if (/^[\d.]+$/.test(host) || host.includes(":")) return false;
+        return host.includes(".");
     } catch {
         return false;
     }
@@ -319,6 +341,7 @@ function needsBotToken(url: string): boolean {
 
 /** Downloads one attachment, refusing anything over `maxBytes`. */
 export async function downloadAttachment(credentials: Credentials, url: string, maxBytes: number): Promise<Buffer> {
+    if (!mayDownload(url)) throw new Error("the link is not an https address the bot may fetch");
     const headers: Record<string, string> = {};
     if (needsBotToken(url)) headers.Authorization = `Bearer ${await getBotToken(credentials)}`;
     const response = await fetch(url, { headers });
