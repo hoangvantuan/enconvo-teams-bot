@@ -135,12 +135,8 @@ export function cleanText(activity: Activity): string {
         .replace(/\n{3,}/g, "\n\n")
         .trim();
     const forwarded = forwardedFromHtml(activity);
-    let body = plain;
-    if (forwarded) {
-        // Teams sends a forward in a 1:1 chat as plain lines in `text`; only its HTML copy marks them as forwarded.
-        const at = body.lastIndexOf(forwarded);
-        if (at >= 0) body = (body.slice(0, at) + body.slice(at + forwarded.length)).replace(/\n{3,}/g, "\n\n").trim();
-    }
+    // Teams sends a forward in a 1:1 chat as plain lines in `text`; only its HTML copy marks them as forwarded.
+    const body = forwarded ? withoutLines(plain, forwarded.split("\n")) : plain;
     // A forward Graph describes (forwardedMessageReference) names its sender; the HTML copy does not.
     const hasForwardReference = (activity.attachments ?? []).some((a) => a.contentType === "forwardedMessageReference");
     return [
@@ -205,6 +201,27 @@ function oneLine(html: string): string {
 function htmlCopy(activity: Activity): string {
     const html = (activity.attachments ?? []).find((a) => a.contentType === "text/html")?.content;
     return typeof html === "string" ? html : "";
+}
+
+/** Whether two lines say the same words: emoji, @ signs, spaces and punctuation differ between `text` and its HTML copy. */
+function sameWords(a: string, b: string): boolean {
+    const words = (line: string) => line.normalize("NFC").replace(/[^\p{L}\p{N}]+/gu, "").toLowerCase();
+    return words(a) === words(b);
+}
+
+/**
+ * The text without its last run of `lines`, matched line by line and skipping blank lines: Teams spaces
+ * the paragraphs of `text` and of its HTML copy differently.
+ */
+function withoutLines(text: string, lines: string[]): string {
+    const all = text.split("\n");
+    const filled = all.flatMap((line, i) => (line ? [i] : []));
+    for (let start = filled.length - lines.length; start >= 0; start--) {
+        if (!lines.every((line, k) => sameWords(all[filled[start + k]], line))) continue;
+        const kept = [...all.slice(0, filled[start]), ...all.slice(filled[start + lines.length - 1] + 1)];
+        return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    }
+    return text;
 }
 
 /** The text of a forward in the HTML copy Teams pushes (`<blockquote itemtype=".../Forward">`), as plain lines. */
