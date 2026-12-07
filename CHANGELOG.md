@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Quoted replies reach the agent:** a reply that quotes an earlier message carries a `[Replying to <sender>: …]` line with the whole quoted message from the archive (Teams shows only a preview, often an icon), and the quoted message's files are handed to the agent too.
+- **Forwards in 1:1 chats are marked:** a forward Teams sends in a 1:1 chat as plain lines is now `[Forwarded message: …]`, so the agent knows it is not the person's own words.
+
 ## 1.4.1 — 2026-12-05
 
 - **Cards and files on the @mention itself are no longer lost:** in group chats and channel threads, Teams delivers an @mention without a card added with a message extension (an empty placeholder) and sometimes without its files. The read on @mention now takes them from the message's Graph copy, adds them to the archived message (not marked as edited) and gives them to the agent with the request.

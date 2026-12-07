@@ -969,3 +969,58 @@ test("fillChatGap fills in the card and file Teams left out of the @mention it d
         store.close();
     }
 });
+
+test("a reply that quotes an archived message carries the whole message and its files", async () => {
+    const store = tempStore();
+    const globals = globalThis as Record<string, unknown>;
+    const previousStore = globals.__enconvo_teams_bot_store_v6__;
+    globals.__enconvo_teams_bot_store_v6__ = store;
+    const credentials = { appId: "bot-app", appPassword: "secret", tenantId: "tenant" };
+    const base = {
+        type: "message",
+        from: { id: "u1", name: "Dana" },
+        recipient: { id: "bot-app", name: "Bot" },
+        conversation: { id: group.key, conversationType: "groupChat", tenantId: "tenant" },
+    };
+    const long = `Hợp đồng HD-8841 với Viettel: ${"điều khoản ".repeat(10)}hết.`;
+    try {
+        await recordIncoming(credentials, {
+            ...base,
+            id: "m1",
+            timestamp: "2026-12-07T09:00:00Z",
+            text: long,
+            attachments: [{ contentType: "reference", contentUrl: "https://contoso.sharepoint.com/Documents/hd.pdf", name: "hd.pdf" }],
+        } as Activity);
+        const quote = (id: string, preview: string) => ({
+            contentType: "messageReference",
+            content: JSON.stringify({ messageId: id, messagePreview: preview, messageSender: { user: { displayName: "Dana" } } }),
+        });
+        const reply = await recordIncoming(credentials, {
+            ...base,
+            id: "m2",
+            timestamp: "2026-12-07T09:05:00Z",
+            text: '<attachment id="m1"></attachment><p>đọc file này</p>',
+            attachments: [quote("m1", "Hợp đồng HD-8841…")],
+        } as Activity);
+        const stored = store.getMessages([reply.id])[0];
+        assert.equal(
+            stored.text,
+            `[Replying to Dana: ${long}]\n[files of the quoted message: hd.pdf (https://contoso.sharepoint.com/Documents/hd.pdf)]\nđọc file này`,
+        );
+        assert.deepEqual(reply.quotedFiles?.map((f) => f.name), ["hd.pdf"]);
+        // A quote of a message the archive does not hold keeps Teams' preview.
+        const unknown = await recordIncoming(credentials, {
+            ...base,
+            id: "m3",
+            timestamp: "2026-12-07T09:06:00Z",
+            text: "<p>còn cái này?</p>",
+            attachments: [quote("m0", "tin cũ")],
+        } as Activity);
+        assert.equal(store.getMessages([unknown.id])[0].text, "[Replying to Dana: tin cũ]\ncòn cái này?");
+        assert.deepEqual(unknown.quotedFiles, []);
+    } finally {
+        if (previousStore === undefined) delete globals.__enconvo_teams_bot_store_v6__;
+        else globals.__enconvo_teams_bot_store_v6__ = previousStore;
+        store.close();
+    }
+});

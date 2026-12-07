@@ -19,6 +19,8 @@ import {
     type GraphChatMessage,
     graphMessageToActivity,
     mentionsBot,
+    quoteLine,
+    quotedReferences,
     threadRootId,
 } from "./teams.js";
 
@@ -93,29 +95,60 @@ async function nameChannel(credentials: Credentials, activity: Activity, info: C
     }
 }
 
-/** Stores an incoming message and its files; a repeat delivery keeps what the first one stored. */
+/** How much of a quoted message a reply carries in its text. */
+const QUOTE_TEXT_MAX_CHARS = 1500;
+
+/**
+ * A message's text as the archive keeps it: cleanText, with each quote of an earlier message the archive
+ * holds swapped for that whole message (Teams shows only a preview, often an icon) and the files it
+ * carried. Answers those files too, so the agent is handed them with the reply.
+ */
+function messageText(activity: Activity, conversationKey: string, store: Store = getStore()): { text: string; quotedFiles: StoredFile[] } {
+    let text = cleanText(activity);
+    const quotedFiles: StoredFile[] = [];
+    for (const ref of quotedReferences(activity)) {
+        const id = store.findByActivity(ref.id, conversationKey);
+        const original = id === undefined ? undefined : store.getMessages([id])[0];
+        if (!original) continue;
+        const words = original.text.length > QUOTE_TEXT_MAX_CHARS ? `${original.text.slice(0, QUOTE_TEXT_MAX_CHARS)}…` : original.text;
+        const files = original.files ?? [];
+        const fileLine = files.length
+            ? `\n[files of the quoted message: ${files.map((f) => (f.url && !f.path ? `${f.name} (${f.url})` : f.name)).join(", ")}]`
+            : "";
+        const line = quoteLine({ sender: original.senderName, preview: words }) + fileLine;
+        text = text.replace(quoteLine(ref), () => line);
+        quotedFiles.push(...files);
+    }
+    return { text, quotedFiles };
+}
+
+/**
+ * Stores an incoming message and its files; a repeat delivery keeps what the first one stored.
+ * `quotedFiles` are the files of the earlier messages it quotes.
+ */
 export async function recordIncoming(
     credentials: Credentials,
     activity: Activity,
-): Promise<{ id: number; info: ConversationInfo; files: StoredFile[] }> {
+): Promise<{ id: number; info: ConversationInfo; files: StoredFile[]; quotedFiles?: StoredFile[] }> {
     const store = getStore();
     const info = await nameChannel(credentials, activity, conversationInfo(activity));
     // Teams pushing a message the gap read has already archived: same message, so its files are kept
     // once. (Both paths can run at the same time for one message.)
     const known = activity.id ? store.findByActivity(activity.id, info.key) : undefined;
+    const { text, quotedFiles } = messageText(activity, info.key);
     const id = store.addMessage({
         conversation: info,
         activityId: activity.id,
         senderId: activity.from?.aadObjectId || activity.from?.id,
         senderName: activity.from?.name || "Teams user",
         mentionsBot: mentionsBot(activity),
-        text: cleanText(activity),
+        text,
         createdAt: activity.timestamp,
         raw: activity,
     });
-    if (known !== undefined) return { id, info, files: store.getMessages([id])[0]?.files ?? [] };
+    if (known !== undefined) return { id, info, files: store.getMessages([id])[0]?.files ?? [], quotedFiles };
     const files = await saveAttachments(credentials, activity, id);
-    return { id, info, files };
+    return { id, info, files, quotedFiles };
 }
 
 function safeName(name: string): string {
@@ -199,7 +232,7 @@ export function recordChange(activity: Activity, store: Store = getStore()): App
     }
     // A late edit of a deleted message must not bring it back: only a restore does.
     if (change === "edited" && !store.getMessages([id])[0]) return undefined;
-    const text = cleanText(activity);
+    const { text } = messageText(activity, conversationInfo(activity).key, store);
     store.editMessage(id, text, activity);
     const message = store.getMessages([id])[0];
     return message && { message, change, text };
@@ -273,7 +306,7 @@ async function completeFromGraph(
     // Teams' own text stays (it is what the person typed, mentions and all); only the attachments are added.
     const completed: Activity = { ...activity, attachments: [...(activity.attachments ?? []), ...missing] };
     const before = store.getMessages([id])[0];
-    const text = cleanText(completed);
+    const { text } = messageText(completed, info.key);
     const added = await saveAttachments(credentials, completed, id);
     if (text === before?.text && !added.length) return undefined;
     store.editMessage(id, text, completed, { edited: false });
