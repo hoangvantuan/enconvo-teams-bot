@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1 — 2026-12-07
+
+- **A forward in a 1:1 chat is no longer given twice:** a forward of several paragraphs (with blank lines, emoji or an @mention) stayed in the body as well as in `[Forwarded message: …]`. Its lines are now matched by their words, so it appears once, marked as forwarded.
+
 ## 1.5.0 — 2026-12-07
 
 - **SharePoint and OneDrive files reach the agent as files:** through Enconvo's Microsoft 365 connector, the bot copies each linked file before the turn and hands the copy to the agent. The copy is checked for a newer version (`cTag`) every time and downloaded again only when the file changed; when the check fails the last copy is given with a note. New setting **Cache linked files (days)** (default 30; 0 keeps links only).
