@@ -472,3 +472,22 @@ test("cleanText marks a forward Teams pushes in a 1:1 chat, and does not repeat 
     };
     assert.equal(cleanText(completed), "what does it say?\n[Forwarded from Minh: ok I will check]");
 });
+
+test("cleanText removes a several-paragraph 1:1 forward from the body once, though Teams spaces its paragraphs differently", () => {
+    // As pushed live on 2026-12-07: `text` has blank lines between paragraphs, the HTML copy an emoji image.
+    const pushed: Activity = {
+        recipient: bot,
+        text: "whose is this?\r\n\r\nJoin the new portal today. \r\n\r\n\r\nIt keeps our news in one place!\r\n\r\n\r\nLink: https://example.com/portal\r\n\r\n@Everyone\r\n",
+        attachments: [
+            {
+                contentType: "text/html",
+                content:
+                    '<p>whose is this?</p>\r\n<blockquote itemtype="http://schema.skype.com/Forward">\r\n<p><span itemscope=""><img itemtype="http://schema.skype.com/Emoji" alt="💐"></span>Join the new portal <strong>today</strong>.&nbsp;</p>\r\n\r\n\r\n<p>It keeps our news in one place!</p>\r\n\r\n\r\n<p>Link: https://example.com/portal</p>\r\n<p><span itemtype="http://schema.skype.com/Mention">Everyone</span></p>\r\n</blockquote>',
+            },
+        ],
+    };
+    assert.equal(
+        cleanText(pushed),
+        "whose is this?\n[Forwarded message: Join the new portal today.\nIt keeps our news in one place!\nLink: https://example.com/portal\nEveryone]",
+    );
+});
