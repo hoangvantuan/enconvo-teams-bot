@@ -491,3 +491,19 @@ test("cleanText removes a several-paragraph 1:1 forward from the body once, thou
         "whose is this?\n[Forwarded message: Join the new portal today.\nIt keeps our news in one place!\nLink: https://example.com/portal\nEveryone]",
     );
 });
+
+test("cleanText drops the bot's @mention inside a 1:1 forward, so the forward is not repeated in the body", () => {
+    // As pushed live on 2026-12-07: a forwarded group message that @mentioned the bot.
+    const pushed: Activity = {
+        recipient: bot,
+        text: "what is this \r\n\r\n<at>Echo</at> what is this file \r\n\r\n",
+        attachments: [
+            {
+                contentType: "text/html",
+                content:
+                    '<p>what is this&nbsp;</p>\r\n<blockquote itemtype="http://schema.skype.com/Forward">\r\n<p><span itemtype="http://schema.skype.com/Mention" itemscope="" itemid="0">Echo</span>&nbsp;what is this file&nbsp;</p>\r\n\r\n</blockquote>',
+            },
+        ],
+    };
+    assert.equal(cleanText(pushed), "what is this\n[Forwarded message: what is this file]");
+});
