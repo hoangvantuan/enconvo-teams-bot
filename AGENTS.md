@@ -13,7 +13,7 @@ Enconvo plugin `teams_bot`: forwards Microsoft Teams messages (1:1, group chats,
 ## Where things are
 
 - Local API routes: `src/api/<name>.ts` → route `teams_bot/<name>`; Teams message handling: `src/lib/server.ts`.
-- Test seams (`setTransport`, `setDeps`, `setStoreProvider`, `setAgentRouteCaller`, `setEventsFile`): `docs/development.md` § "End-to-end testing without Teams".
+- Test seams (`setTransport`, `setDeps`, `setStoreProvider`, `setAgentRouteCaller`, `setEventsFile`, `setFileCacheDir`): `docs/development.md` § "End-to-end testing without Teams".
 - Agent-facing usage of the archive: `skills/teams_bot/SKILL.md`; update it when a route's parameters or results change.
 
 ## Running and verifying
