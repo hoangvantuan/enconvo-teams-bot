@@ -13,9 +13,10 @@ import path from "node:path";
 import { test } from "node:test";
 import { conversationInfo } from "../src/lib/archive.js";
 import { type GapResult, getStore } from "../src/lib/archive.js";
-import { getConversation, setAgentRouteCaller, setStoreProvider, updateConversation } from "../src/lib/agent.js";
+import { getConversation, setAgentRouteCaller, setStoreProvider, setTurnTimeout, updateConversation } from "../src/lib/agent.js";
 import { type BotConfig, configFrom } from "../src/lib/config.js";
 import { setEventsFile } from "../src/lib/events.js";
+import { setFileCacheDir } from "../src/lib/filecache.js";
 import { handleChange, handleMessage, setDeps, setTransport } from "../src/lib/server.js";
 import { type ConversationInfo, Store } from "../src/lib/store.js";
 import { type Activity, cleanText, mentionsBot } from "../src/lib/teams.js";
@@ -71,7 +72,9 @@ interface Harness {
     /** What `agent/team/leads` answers from now on. */
     setLeads(rows: LeadRow[]): void;
     /** Makes the next call of that route fail, once. */
-    failNext(route: string): void;
+    /** The next call of the route fails: by default as Enconvo answers a chat that is gone; "hang" never answers. */
+    failNext(route: string, how?: string): void;
+    setLinkedFile(file: { cTag: string } | undefined): void;
     lastCall(route: string): Record<string, unknown>;
     /** Every line the bot wrote to the events file, parsed. */
     events(): Array<Record<string, unknown>>;
@@ -89,9 +92,11 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
     const sent: string[] = [];
     const calls: Harness["calls"] = [];
     const gaps: Activity[] = [];
-    const failures: string[] = [];
+    const failures: Array<{ route: string; how?: string }> = [];
     let gap: GapResult | Error = { added: 0, truncated: false };
     let reply: AgentReply = {};
+    /** The file version the fake Microsoft 365 connector reports; undefined: the route is unknown, as when it is not installed. */
+    let linkedFile: { cTag: string } | undefined;
     let sessions = 0;
     let projects = PROJECTS;
     let leads = LEADS;
@@ -157,10 +162,11 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
     });
     setAgentRouteCaller(async (route, params) => {
         calls.push({ route, params });
-        const failed = failures.indexOf(route);
+        const failed = failures.findIndex((failure) => failure.route === route);
         if (failed >= 0) {
-            failures.splice(failed, 1);
-            throw new Error(`${route} failed: the saved chat is gone`);
+            const [{ how }] = failures.splice(failed, 1);
+            if (how === "hang") return new Promise(() => undefined);
+            throw new Error(`${route} failed: ${how ?? `No chat has the id ${String(params.sessionId ?? "?")}.`}`);
         }
         if (route === "im_channels/agent_list_dropdown") {
             return [
@@ -171,6 +177,10 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
         if (route === "agent/call/answer") {
             sessions += 1;
             return { sessionId: `s-answer-${sessions}`, status: "completed", answer: "noted" };
+        }
+        if (route === "mcp/tools/call" && linkedFile) {
+            const data = { "@microsoft.graph.downloadUrl": `${String(params.sharing_url)}?download`, cTag: linkedFile.cTag, drive_id: "b!d", item_id: String(params.sharing_url), name: path.basename(String(params.sharing_url)), size: 5 };
+            return { content: [{ type: "text", text: JSON.stringify({ successful: true, data, error: null }) }] };
         }
         if (route === "search/project/list") return { projects: projects.map((row) => ({ path: `/work/${row.id}`, exists: true, ...row })) };
         if (route === "agent/team/leads") return { leads };
@@ -199,14 +209,17 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
         setAgentReply: (next) => {
             reply = next;
         },
+        setLinkedFile: (next) => {
+            linkedFile = next;
+        },
         setProjects: (rows) => {
             projects = rows;
         },
         setLeads: (rows) => {
             leads = rows;
         },
-        failNext: (route) => {
-            failures.push(route);
+        failNext: (route, how) => {
+            failures.push({ route, how });
         },
         lastCall: (route) => {
             const found = calls.filter((call) => call.route === route).at(-1);
@@ -951,7 +964,7 @@ test("a failed gap read and a failed agent call are told apart in the turn event
     await h.run(message({ id: "m3", sender: AN, text: "third time", at: at(2) }));
     const [first, second, third] = h.events().filter((e) => e.type === "turn");
     assert.equal(first.outcome, "error");
-    assert.match(String(first.error), /saved chat is gone/);
+    assert.match(String(first.error), /No chat has the id/);
     assert.equal(second.outcome, "answered");
     assert.equal(third.gap_failed, true);
     assert.equal(third.notes, 1);
@@ -1448,4 +1461,117 @@ test("a failed turn keeps the queued changes; a new chat gets the archive instea
     assert.doesNotMatch(prompt, /was edited/);
     assert.match(prompt, /An: plan B/);
     assert.deepEqual(getConversation(KEY).pendingChanges ?? [], []);
+});
+
+test("a saved chat that fails for another reason is kept, not replaced by a new one", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "question one", at: at(0) }));
+    const saved = getConversation(KEY).sessionId;
+    assert.ok(saved);
+    h.failNext("agent/call", "Enconvo is restarting");
+    await h.run(message({ id: "m2", sender: AN, text: "question two", at: at(1) }));
+    const [, turn] = h.events().filter((e) => e.type === "turn");
+    assert.equal(turn.outcome, "error");
+    assert.notEqual(turn.retried_new_chat, true);
+    assert.equal(getConversation(KEY).sessionId, saved, "the chat and its history are kept");
+    await h.run(message({ id: "m3", sender: AN, text: "question three", at: at(2) }));
+    assert.equal(h.lastCall("agent/call").sessionId, saved, "the next message continues the same chat");
+});
+
+test("an agent call that never answers ends the turn and frees the conversation for the next message", async (t) => {
+    const h = harness();
+    t.after(() => {
+        setTurnTimeout(undefined);
+        h.close();
+    });
+    setTurnTimeout(50);
+    h.failNext("agent/call", "hang");
+    await h.run(message({ id: "m1", sender: AN, text: "question one", at: at(0) }));
+    const [first] = h.events().filter((e) => e.type === "turn");
+    assert.equal(first.outcome, "error");
+    assert.match(String(first.error), /did not answer/);
+    await h.run(message({ id: "m2", sender: AN, text: "question two", at: at(1) }));
+    const [, second] = h.events().filter((e) => e.type === "turn");
+    assert.equal(second.outcome, "answered");
+});
+
+test("a turn whose answer cannot be awaited still keeps the chat and clears the notes the agent got", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    await h.run(message({ id: "m1", sender: AN, text: "plan A", at: at(0) }));
+    handleChange(change("m1", "editMessage", "plan B"));
+    // The agent takes the message and is still working; reading its answer then fails.
+    h.setAgentReply({ status: "running", answer: undefined });
+    h.failNext("agent/call/read", "Enconvo is restarting");
+    await h.run(message({ id: "m2", sender: AN, text: "which plan?", at: at(5) }));
+    h.setAgentReply({});
+    const [, turn] = h.events().filter((e) => e.type === "turn");
+    assert.equal(turn.outcome, "error");
+    const conversation = getConversation(KEY);
+    // The fake agent answers each continued call with a new id; m2's call answered s-2.
+    const saved = "s-2";
+    assert.equal(conversation.sessionId, saved, "the chat the agent answered from is kept");
+    assert.deepEqual(conversation.pendingChanges ?? [], [], "the agent was told about the edit");
+    await h.run(message({ id: "m3", sender: AN, text: "and now?", at: at(6) }));
+    const prompt = String(h.lastCall("agent/call").message);
+    assert.equal(h.lastCall("agent/call").sessionId, saved);
+    assert.doesNotMatch(prompt, /was edited/, "the edit is not told twice");
+    assert.doesNotMatch(prompt, /which plan\?/, "messages the agent already has are not sent again");
+});
+
+test("a SharePoint file reaches the agent as a current local copy, fetched again only when it changed", async (t) => {
+    const h = harness();
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), "flow-cache-"));
+    const realFetch = globalThis.fetch;
+    let downloads = 0;
+    let content = "one";
+    globalThis.fetch = (async () => {
+        downloads += 1;
+        return new Response(content);
+    }) as typeof fetch;
+    setFileCacheDir(cache);
+    t.after(() => {
+        globalThis.fetch = realFetch;
+        setFileCacheDir(undefined);
+        fs.rmSync(cache, { recursive: true, force: true });
+        h.close();
+    });
+    const LINK = "https://contoso.sharepoint.com/sites/team/Shared%20Documents/plan.txt";
+    const ask = (id: string, minute: number, attachments?: MessageOptions["attachments"]) =>
+        h.run(message({ id, sender: AN, text: "read the plan", at: at(minute), attachments }));
+
+    h.setLinkedFile({ cTag: "v1" });
+    await ask("m1", 0, [{ name: "plan.txt", contentUrl: LINK }]);
+    let call = h.lastCall("agent/call");
+    const [copy] = call.context_files as string[];
+    assert.equal(path.basename(copy), "plan.txt");
+    assert.equal(fs.readFileSync(copy, "utf8"), "one");
+    assert.doesNotMatch(String(call.message), /read the link with whatever tools you have/, "the agent has the file, not a link");
+    assert.equal(h.store.getMessages([1])[0].files?.[0].path ?? null, null, "the archive keeps the link, not the copy");
+
+    // The file changes in SharePoint: the next time it reaches the agent, its new version is fetched.
+    content = "two";
+    h.setLinkedFile({ cTag: "v2" });
+    await ask("m2", 1, [{ name: "plan.txt", contentUrl: LINK }]);
+    call = h.lastCall("agent/call");
+    assert.equal(fs.readFileSync((call.context_files as string[])[0], "utf8"), "two");
+    await ask("m3", 2, [{ name: "plan.txt", contentUrl: LINK }]);
+    assert.equal(downloads, 2, "the unchanged third time comes from the cache");
+
+    // Without the connector, the agent gets the stale copy with a note, and the link.
+    h.setLinkedFile(undefined);
+    await ask("m4", 3, [{ name: "plan.txt", contentUrl: LINK }]);
+    call = h.lastCall("agent/call");
+    assert.equal(fs.readFileSync((call.context_files as string[])[0], "utf8"), "two");
+    assert.match(String(call.message), /plan\.txt could not be checked for a newer version/);
+});
+
+test("with the cache set to 0 a SharePoint file stays a link and the connector is not asked", async (t) => {
+    const h = harness({ file_cache_days: 0 });
+    t.after(() => h.close());
+    h.setLinkedFile({ cTag: "v1" });
+    await h.run(message({ id: "m1", sender: AN, text: "read", at: at(0), attachments: [{ name: "plan.txt", contentUrl: "https://contoso.sharepoint.com/plan.txt" }] }));
+    assert.equal(h.calls.filter((call) => call.route === "mcp/tools/call").length, 0);
+    assert.match(String(h.lastCall("agent/call").message), /plan\.txt \(https:\/\/contoso\.sharepoint\.com\/plan\.txt\)/);
 });

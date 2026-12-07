@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.0 — 2026-12-07
+
+- **SharePoint and OneDrive files reach the agent as files:** through Enconvo's Microsoft 365 connector, the bot copies each linked file before the turn and hands the copy to the agent. The copy is checked for a newer version (`cTag`) every time and downloaded again only when the file changed; when the check fails the last copy is given with a note. New setting **Cache linked files (days)** (default 30; 0 keeps links only).
+- **Quoted replies reach the agent:** a reply that quotes an earlier message carries a `[Replying to <sender>: …]` line with the whole quoted message from the archive (Teams shows only a preview, often an icon), and the quoted message's files are handed to the agent too.
+- **A hung Enconvo call no longer blocks a conversation:** every call to an agent route is held to the 30-minute turn limit, so later messages, edits and deletes of that conversation are handled again.
+- **A saved agent chat is replaced only when it is gone:** the bot opens a new chat only when Enconvo answers that the chat does not exist. Other failures are reported and keep the chat and its history.
+- **The agent chat is kept once the agent has the message:** the chat and the context marker are saved right after the message is delivered, so a failure while waiting for the answer no longer opens a new chat or sends the same messages and edit notes again.
+- **Files are downloaded only from safe hosts:** downloads need https and a public host name, and the bot's token goes only to Bot Framework hosts (`smba.trafficmanager.net`, `*.botframework.com`).
+- **The log names each kind of request token Teams sends** (issuer, app, whether it carries a service URL), once per kind, to prepare a stricter check of tenant-issued tokens.
+- **Forwards in 1:1 chats are marked:** a forward Teams sends in a 1:1 chat as plain lines is now `[Forwarded message: …]`, so the agent knows it is not the person's own words.
+
 ## 1.4.1 — 2026-12-05
 
 - **Cards and files on the @mention itself are no longer lost:** in group chats and channel threads, Teams delivers an @mention without a card added with a message extension (an empty placeholder) and sometimes without its files. The read on @mention now takes them from the message's Graph copy, adds them to the archived message (not marked as edited) and gives them to the agent with the request.

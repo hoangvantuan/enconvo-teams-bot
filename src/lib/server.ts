@@ -2,13 +2,14 @@ import { randomUUID } from "crypto";
 import http from "http";
 import { chooseAgent, getConversation, listAgents, type NewChatReason, planTurn, resetSession, runTurn, store, type TurnReport, updateConversation } from "./agent.js";
 import { type AppliedChange, closeStore, fillChatGap, recordChange, recordIncoming, recordReply, startArchiveWorker, stopArchiveWorker } from "./archive.js";
-import { AuthError, verifyBotFrameworkToken } from "./auth.js";
+import { AuthError, tokenKind, verifyBotFrameworkToken } from "./auth.js";
 import { resumeGapReads } from "./backfill.js";
 import { type BotConfig, loadConfig, log, missingSettings } from "./config.js";
 import { recordEvent, shortError } from "./events.js";
+import { type CachedCopy, cachedCopy, isCacheable, logCachedCopy } from "./filecache.js";
 import { checkMessageAccess, type ConversationRef, type Credentials, getBotToken, sendText, sendTyping } from "./connector.js";
 import { bindingKey, findProject, listProjects, pickProject, projectLead } from "./projects.js";
-import type { Binding, ConversationInfo, PendingChange, StoredMessage } from "./store.js";
+import type { Binding, ConversationInfo, PendingChange, StoredFile, StoredMessage } from "./store.js";
 import {
     type Activity,
     type BotCommand,
@@ -37,6 +38,9 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const TYPING_INTERVAL_MS = 3000;
 /** How much unseen conversation the agent gets with a mention; older messages it searches for. */
 const CONTEXT_MAX_CHARS = 8000;
+/** Token kinds already logged (see tokenKind); once per kind per listener. */
+const seenTokenKinds = new Set<string>();
+
 /** How much of the earlier chat a new agent chat is given back, so "as we said" still means something. */
 const RECAP_MAX_CHARS = 4000;
 const CONTEXT_MAX_FILES = 10;
@@ -326,6 +330,40 @@ function missingNote(key: string, what: string): string {
 const FILE_LINK_NOTE =
     "[Note: a file shown as name (link) is not stored here: read the link with whatever tools you have, and if you cannot read it, say so and give the link.]";
 
+/**
+ * Local copies of the SharePoint and OneDrive files about to reach the agent, current as of now (see
+ * filecache.ts). `apply` hands back the files with the copy as their path, so the agent gets each as a
+ * file instead of a link; a file without a copy keeps its link. The copies are never written to the
+ * archive: its paths are the bot's own downloads, which retention deletes.
+ */
+async function linkedFileCopies(
+    config: BotConfig,
+    candidates: StoredFile[],
+): Promise<{ apply: (files: StoredFile[]) => StoredFile[]; notes: string[] }> {
+    const urls = [...new Set(candidates.filter((f) => !f.path && isCacheable(f.url)).map((f) => f.url!))].slice(-CONTEXT_MAX_FILES);
+    if (!config.fileCacheDays || !urls.length) return { apply: (files) => files, notes: [] };
+    const named = new Map(candidates.map((f) => [f.url, f.name]));
+    const copies = new Map<string, CachedCopy>();
+    await Promise.all(
+        urls.map(async (url) => {
+            const copy = await cachedCopy(url, named.get(url) ?? "file");
+            logCachedCopy(named.get(url) ?? "file", copy);
+            copies.set(url, copy);
+        }),
+    );
+    const notes = urls
+        .filter((url) => copies.get(url)?.status === "stale")
+        .map((url) => `[Note: ${named.get(url)} could not be checked for a newer version; the attached copy was saved ${copies.get(url)!.savedAt}. Its link: ${url}]`);
+    return {
+        apply: (files) =>
+            files.map((f) => {
+                const copy = f.url && !f.path ? copies.get(f.url) : undefined;
+                return copy?.path ? { ...f, path: copy.path } : f;
+            }),
+        notes,
+    };
+}
+
 function toContextMessage(message: StoredMessage): ContextMessage {
     return {
         from: message.senderName,
@@ -367,9 +405,10 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
     const saveReply = deps.recordReply ?? recordReply;
     const readGap = deps.fillChatGap ?? fillChatGap;
     const archive = store();
-    const { id: messageId, info, files: delivered } = await record(credentials, activity);
-    // The gap read below may add what Teams left out of this message: its cards and files.
-    let files = delivered;
+    const { id: messageId, info, files: delivered, quotedFiles = [] } = await record(credentials, activity);
+    // The gap read below may add what Teams left out of this message: its cards and files. The files of a
+    // message it quotes go with it, so "read this" on a quoted file works.
+    let files = [...delivered, ...quotedFiles.filter((q) => !delivered.some((f) => f.id === q.id))];
     // Only a failed send counts as a reply the person never saw; a failed archive write after it does not.
     let sendError: string | undefined;
     const reply = async (text: string) => {
@@ -396,7 +435,9 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
     }
     if (!text && !files.length && kind === "personal") return;
     // A bare @mention in a group or channel asks the bot to act on the messages before it.
-    let said = text || (files.length ? "(sent the attached files)" : MENTION_ONLY);
+    // The archived text: cleanText with each quote swapped for the whole earlier message (see archive.ts).
+    const archived = archive.getMessages([messageId])[0]?.text ?? text;
+    let said = archived || (files.length ? "(sent the attached files)" : MENTION_ONLY);
 
     const command = parseCommand(text);
     if (command) {
@@ -498,9 +539,11 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
         agentId = agent;
         // 1:1 chats have one speaker, so there is nothing unseen to add.
         const window = kind === "personal" ? undefined : archive.contextSince(key, conversation.contextFromId, messageId, CONTEXT_MAX_CHARS);
-        const unseen: StoredMessage[] = window ?? [];
+        const copies = await linkedFileCopies(config, [...(window ?? []).flatMap((m) => m.files ?? []), ...files]);
+        const unseen: StoredMessage[] = (window ?? []).map((m) => (m.files?.length ? { ...m, files: copies.apply(m.files) } : m));
+        files = copies.apply(files);
         const skipped = window?.skipped ?? 0;
-        const notes: string[] = [];
+        const notes: string[] = [...copies.notes];
         if (gapNote) notes.push(gapNote);
         if (skipped) {
             notes.push(missingNote(key, `${skipped} earlier message${skipped === 1 ? "" : "s"} did not fit in this prompt.`));
@@ -576,16 +619,18 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
                 report = facts;
                 noteCount = (facts.chat === "continued" ? turnNotes : notes).length;
             },
+            // The agent has the message now, in the continued chat or a new one: the changes are told,
+            // even when waiting for its answer fails later. A failed write must not turn the turn into
+            // an error; the notes come again next turn.
+            delivered: () => {
+                if (!pendingChanges.length) return;
+                try {
+                    clearPendingChanges(key, pendingChanges);
+                } catch (error) {
+                    log("WARN", "Could not clear the edit and delete notes the agent was given", error);
+                }
+            },
         });
-        // The agent has the message now, in the continued chat or a new one: the changes are told.
-        // A failed write must not turn the agent's answer into an error; the notes come again next turn.
-        if (pendingChanges.length) {
-            try {
-                clearPendingChanges(key, pendingChanges);
-            } catch (error) {
-                log("WARN", "Could not clear the edit and delete notes the agent was given", error);
-            }
-        }
     } catch (error) {
         callError = shortError(error);
         if (error instanceof TurnRefused) {
@@ -749,7 +794,12 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse): P
     }
 
     try {
-        await verifyBotFrameworkToken(req.headers.authorization, config.appId, config.tenantId, activity.serviceUrl);
+        const payload = await verifyBotFrameworkToken(req.headers.authorization, config.appId, config.tenantId, activity.serviceUrl);
+        const kind = tokenKind(payload);
+        if (!seenTokenKinds.has(kind)) {
+            seenTokenKinds.add(kind);
+            log("INFO", `Accepted a request token: ${kind}`);
+        }
     } catch (error) {
         log("WARN", `Rejected a request without a valid Bot Framework token from ${req.socket.remoteAddress}`, error);
         res.writeHead(error instanceof AuthError ? 401 : 500).end();
@@ -838,7 +888,7 @@ export async function startBot(): Promise<BotStatus> {
     // The worker also reads what Teams never sent, which needs the Tenant ID: without it Graph refuses
     // every read, so handing it nothing keeps such a setup from failing a read every minute.
     startArchiveWorker(
-        { messageDays: config.messageRetentionDays, fileDays: config.fileRetentionDays },
+        { messageDays: config.messageRetentionDays, fileDays: config.fileRetentionDays, cacheDays: config.fileCacheDays },
         {
             ...(config.tenantId ? { credentials: credentialsOf(config) } : {}),
             autoFetchGroupContext: config.autoFetchGroupContext,
