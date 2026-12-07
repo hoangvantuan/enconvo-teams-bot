@@ -226,8 +226,13 @@ function withoutLines(text: string, lines: string[]): string {
 
 /** The text of a forward in the HTML copy Teams pushes (`<blockquote itemtype=".../Forward">`), as plain lines. */
 function forwardedFromHtml(activity: Activity): string {
-    const inner = htmlCopy(activity).match(/<blockquote[^>]*schema\.skype\.com\/Forward[^>]*>([\s\S]*?)<\/blockquote>/i)?.[1];
-    if (!inner) return "";
+    const html = htmlCopy(activity).match(/<blockquote[^>]*schema\.skype\.com\/Forward[^>]*>([\s\S]*?)<\/blockquote>/i)?.[1];
+    if (!html) return "";
+    // An @mention of the bot is dropped, as cleanText drops it from `text`; other @mentions keep their name.
+    const botName = activity.recipient?.name?.trim();
+    const inner = html.replace(/<span[^>]*schema\.skype\.com\/Mention[^>]*>([^<]*)<\/span>/gi, (_all, name: string) =>
+        botName && decodeEntities(name).trim() === botName ? "" : name,
+    );
     return decodeEntities(inner.replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>\s*<p>/gi, "\n").replace(/<[^>]+>/g, ""))
         .split("\n")
         .map((line) => line.replace(/[ \t]+/g, " ").trim())

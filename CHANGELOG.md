@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.2 — 2026-12-07
+
+- **A 1:1 forward of a message that @mentioned the bot is given once:** the bot's @mention is dropped from the forward as it is from the message, so the two match and the forward is no longer repeated in the body.
+
 ## 1.5.1 — 2026-12-07
 
 - **A forward in a 1:1 chat is no longer given twice:** a forward of several paragraphs (with blank lines, emoji or an @mention) stayed in the body as well as in `[Forwarded message: …]`. Its lines are now matched by their words, so it appears once, marked as forwarded.
