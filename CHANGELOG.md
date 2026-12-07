@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.0 — 2026-12-07
 
 - **SharePoint and OneDrive files reach the agent as files:** through Enconvo's Microsoft 365 connector, the bot copies each linked file before the turn and hands the copy to the agent. The copy is checked for a newer version (`cTag`) every time and downloaded again only when the file changed; when the check fails the last copy is given with a note. New setting **Cache linked files (days)** (default 30; 0 keeps links only).
 - **Quoted replies reach the agent:** a reply that quotes an earlier message carries a `[Replying to <sender>: …]` line with the whole quoted message from the archive (Teams shows only a preview, often an icon), and the quoted message's files are handed to the agent too.
