@@ -40,4 +40,5 @@ Enconvo plugin `teams_bot`: forwards Microsoft Teams messages (1:1, group chats,
 ## Process
 
 - Route work through BMad (`/bmad` shows the route). Build every story, feature or bug fix with the `bmad-build` skill, all steps in order (clarify, plan, implement, review, present); do not skip review. Only trivial typo/config edits skip it.
+- Use `bmad-build-auto` instead only for an unattended run on a ticket with clear acceptance criteria; it skips plan approval and always runs a quick review.
 - Larger work (several coupled stories) goes to the planning agents first, as BMad routes it.
