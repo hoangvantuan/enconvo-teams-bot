@@ -82,6 +82,11 @@ export function setTransport(transport: Transport | undefined): void {
     state.transport = transport;
 }
 
+/** The connector that posts to Teams: the test replacement when one is set, else the real one. */
+export function getTransport(): Transport {
+    return state.transport ?? defaultTransport;
+}
+
 /** What a turn records and reads in the archive; tests replace it so they need no Teams or archive. */
 export interface BotDeps {
     recordIncoming?: typeof recordIncoming;

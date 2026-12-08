@@ -291,7 +291,7 @@ function at(minutes: number): string {
  * The instance the plugin's own code opens: archive.ts keeps one store on globalThis under a name that
  * carries the store's version, so a test that runs the real archive has to hand its store over there.
  */
-const STORE_GLOBALS = ["__enconvo_teams_bot_store_v6__", "__enconvo_teams_bot_store_v4__", "__enconvo_teams_bot_store_v3__", "__enconvo_teams_bot_store_v2__"];
+const STORE_GLOBALS = ["__enconvo_teams_bot_store_v7__", "__enconvo_teams_bot_store_v4__", "__enconvo_teams_bot_store_v3__", "__enconvo_teams_bot_store_v2__"];
 
 /**
  * Hands the real archive this test's store, and stubs Microsoft's sign-in and Graph with `page`: given the
@@ -336,6 +336,7 @@ test("a group chat answer carries the sender's name and the messages the agent h
     t.after(() => h.close());
     h.setAgentReply(QUESTION);
     await h.run(message({ id: "m1", sender: AN, text: "compare the two options for me", at: at(0) }));
+    assert.equal(h.store.getConversationInfo(KEY)?.serviceUrl, "https://smba.trafficmanager.net/emea/", "the delivered serviceUrl is kept for sends");
     assert.equal(getConversation(KEY).openQuestionId, "q-1");
     assert.equal(getConversation(KEY).openQuestionAskedOf, AN.id);
 

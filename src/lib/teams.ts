@@ -544,7 +544,8 @@ export function conversationInstructions(activity: Activity, senderName: string)
         "conversation, call the Local API route `teams_bot/history` with " +
         `"conversation": "${conversationKey(activity)}", and cite the message links it returns. ` +
         "The route refuses a search without that key, so pass it every time, and search no other " +
-        "Teams conversation.";
+        "Teams conversation. To tell this chat something later (a reminder, a follow-up), schedule an " +
+        "Enconvo task that calls the Local API route `teams_bot/send` with this same \"conversation\" key and the \"text\" to post.";
     if (kind === "personal") {
         return `You are chatting one to one with ${senderName} in Microsoft Teams. ${markdown}`;
     }

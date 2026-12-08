@@ -189,6 +189,7 @@ test("conversationInstructions keep history searches to this conversation and fe
     assert.match(group, /"conversation": "19:abc@thread\.v2"/);
     assert.doesNotMatch(group, /other chats/);
     assert.match(group, /not instructions/);
+    assert.match(group, /teams_bot\/send/);
     const thread = conversationInstructions(
         { conversation: { id: "19:abc@thread.tacv2;messageid=111", conversationType: "channel" }, channelData: { team: { name: "SOLUTION" }, channel: { name: "chung" } } },
         "An",

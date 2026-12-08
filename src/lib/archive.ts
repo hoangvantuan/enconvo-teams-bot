@@ -8,7 +8,7 @@ import path from "path";
 import { type BackfillDeps, fillGapsTick, GAP_START, gapCursorAfter, mergeGapCursor } from "./backfill.js";
 import { DATA_DIR, log } from "./config.js";
 import { sweepFileCache } from "./filecache.js";
-import { type Credentials, downloadAttachment, getTeamChannels, readChatMessages, readThreadMessages } from "./connector.js";
+import { type Credentials, downloadAttachment, getTeamChannels, needsBotToken, readChatMessages, readThreadMessages } from "./connector.js";
 import { type ConversationInfo, fuseRankings, isoTime, type SearchFilters, Store, type StoredFile, type StoredMessage } from "./store.js";
 import {
     type Activity,
@@ -27,7 +27,7 @@ import {
 
 // Enconvo's API server outlives plugin updates, and so does whatever is kept on globalThis. Bump the
 // version when Store changes so new code never reuses an instance of the old class.
-const STORE_KEY = "__enconvo_teams_bot_store_v6__";
+const STORE_KEY = "__enconvo_teams_bot_store_v7__";
 const WORKER_KEY = "__enconvo_teams_bot_worker__";
 const MAX_FILE_BYTES = 50 * 1_048_576;
 const CHUNK_MESSAGES = 10;
@@ -56,10 +56,17 @@ export function closeStore(): void {
     delete global[STORE_KEY];
 }
 
+/**
+ * What an activity tells about its conversation. Pass only activities Teams delivered (token-verified):
+ * their `serviceUrl` is stored and later used to send to the conversation on the bot's own. Only a Bot
+ * Connector host is kept, since every send carries the bot's token there (a tenant-issued token does not
+ * vouch for the serviceUrl).
+ */
 export function conversationInfo(activity: Activity): ConversationInfo {
     const kind = conversationKind(activity);
     const key = conversationKey(activity);
     const data = activity.channelData;
+    const serviceUrl = activity.serviceUrl && needsBotToken(activity.serviceUrl) ? activity.serviceUrl : undefined;
     if (kind === "channel") {
         const team = data?.team?.name;
         const channel = data?.channel?.name;
@@ -70,10 +77,11 @@ export function conversationInfo(activity: Activity): ConversationInfo {
             chatId: data?.channel?.id ?? key.split(";")[0],
             teamGroupId: data?.team?.aadGroupId,
             threadRootId: threadRootId(key),
+            serviceUrl,
         };
     }
-    if (kind === "groupChat") return { key, kind, name: activity.conversation?.name, chatId: key };
-    return { key, kind, name: `1-1 · ${activity.from?.name ?? "?"}` };
+    if (kind === "groupChat") return { key, kind, name: activity.conversation?.name, chatId: key, serviceUrl };
+    return { key, kind, name: `1-1 · ${activity.from?.name ?? "?"}`, serviceUrl };
 }
 
 /** Fills in team and channel names Teams leaves out of channel messages. */
