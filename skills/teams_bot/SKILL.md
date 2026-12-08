@@ -1,10 +1,10 @@
 ---
 name: teams_bot
 description: >
-  Chat with Enconvo agents from Microsoft Teams: 1:1 chats, group chats and channel threads.
+  Chat with Enconvo agents from Microsoft Teams: 1:1 chats, group chats and channel threads. Search a conversation's archived messages, and send a message (a reminder, a follow-up) into a Teams chat later.
 metadata:
   author: hoangvantuan
-  version: "1.5.2"
+  version: "1.6.0"
 ---
 # Teams Bot archive
 
@@ -36,6 +36,14 @@ text and files here too.
   - `load_from_teams: true` (group chats only): first loads older messages than the archive holds from
     Teams, up to the bot's "Messages to fetch from Teams" setting, then searches. The `note` says how
     many; `more_in_teams: true` means older ones are left.
+- `teams_bot/send` — post a message into ONE conversation without waiting for someone to write first.
+  - `conversation` (**required**): chosen by the same rules as for `teams_bot/history`. The bot must have
+    received at least one message in that conversation since it started keeping the address to send to.
+  - `text` (**required**): the message, as Markdown. Long text is split into several messages.
+  - Answers `{"sent": true, "conversation", "message_id", "activity_ids"}`; the message is archived as the
+    bot's and shows in `teams_bot/history`. When it refuses (no, unknown or ambiguous conversation, no
+    address yet, empty text) it answers `sent: false` with a `note` and posts nothing. When Teams or the
+    bot's settings fail it, it answers `sent: false` with an `error`.
 
 ## How to use it
 
@@ -48,3 +56,24 @@ text and files here too.
    or only its `url`: read that with whatever tools you have, and if you cannot, say so and give the `url`.
 5. Messages from group chats and channels belong to their members: share them only where the question is
    asked by someone who could read them.
+
+## Remind later
+
+The bot has no scheduler: to post into a Teams chat at a later time, create an Enconvo scheduled task
+(`cron` plugin) whose run calls `teams_bot/send`.
+
+1. Take the `conversation` key your instructions give for this chat (or one from `teams_bot/conversations`).
+2. Create the task with `cron/jobs/create`. A single run takes a local date and time; a repeating one a
+   5-field cron expression. The `message` tells the agent exactly which route to call with which body:
+
+   ```json
+   {
+     "name": "Remind An: Orion report",
+     "cron_expression": "2026-12-09T09:00",
+     "type": "agent",
+     "message": "Call the Local API route teams_bot/send with {\"conversation\": \"a:1xyz\", \"text\": \"Reminder: send the Orion report today.\"}. If it answers sent: false, report its note or error."
+   }
+   ```
+
+3. Tell the person in the chat when the reminder will come. A send only reaches conversations the bot is
+   already in; it cannot start a new chat.

@@ -76,6 +76,8 @@ export interface ConversationInfo {
     chatId?: string;
     teamGroupId?: string;
     threadRootId?: string;
+    /** Bot Framework address of the conversation, from the newest message Teams delivered there; sends go to it. */
+    serviceUrl?: string;
 }
 
 /** A group chat or a whole channel bound to an Enconvo Project, so the Project's Lead answers there. */
@@ -164,7 +166,8 @@ CREATE TABLE IF NOT EXISTS conversations(
     team_group_id TEXT,
     thread_root_id TEXT,
     state TEXT NOT NULL DEFAULT '{}',
-    updated_at TEXT
+    updated_at TEXT,
+    service_url TEXT
 );
 CREATE TABLE IF NOT EXISTS messages(
     id INTEGER PRIMARY KEY,
@@ -284,6 +287,11 @@ export class Store {
         this.db = new DatabaseSync(file);
         this.db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;");
         this.db.exec(SCHEMA);
+        // Archives made before proactive sends have no service_url column: add it in place, keeping every row.
+        const columns = this.db.prepare("PRAGMA table_info(conversations)").all() as Row[];
+        if (!columns.some((column) => column.name === "service_url")) {
+            this.db.exec("ALTER TABLE conversations ADD COLUMN service_url TEXT");
+        }
         // 1.1.x stored times as Teams sent them; bring them to one format (once; later runs match nothing).
         this.db.exec(
             "UPDATE messages SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at) WHERE created_at NOT GLOB '????-??-??T??:??:??.???Z' AND strftime('%Y-%m-%dT%H:%M:%fZ', created_at) IS NOT NULL",
@@ -312,13 +320,14 @@ export class Store {
     saveConversationInfo(info: ConversationInfo): void {
         this.db
             .prepare(
-                `INSERT INTO conversations(key, kind, name, chat_id, team_group_id, thread_root_id, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                `INSERT INTO conversations(key, kind, name, chat_id, team_group_id, thread_root_id, service_url, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(key) DO UPDATE SET kind=excluded.kind,
                     name=COALESCE(excluded.name, conversations.name),
                     chat_id=COALESCE(excluded.chat_id, conversations.chat_id),
                     team_group_id=COALESCE(excluded.team_group_id, conversations.team_group_id),
-                    thread_root_id=COALESCE(excluded.thread_root_id, conversations.thread_root_id)`,
+                    thread_root_id=COALESCE(excluded.thread_root_id, conversations.thread_root_id),
+                    service_url=COALESCE(excluded.service_url, conversations.service_url)`,
             )
             .run(
                 info.key,
@@ -327,6 +336,7 @@ export class Store {
                 info.chatId ?? null,
                 info.teamGroupId ?? null,
                 info.threadRootId ?? null,
+                info.serviceUrl ?? null,
                 nowIso(),
             );
     }
@@ -344,6 +354,7 @@ export class Store {
             chatId: (row.chat_id as string | null) ?? undefined,
             teamGroupId: (row.team_group_id as string | null) ?? undefined,
             threadRootId: (row.thread_root_id as string | null) ?? undefined,
+            serviceUrl: (row.service_url as string | null) ?? undefined,
         };
     }
 
@@ -457,6 +468,14 @@ export class Store {
                 message.raw === undefined ? null : JSON.stringify(message.raw),
             );
         return Number(result.lastInsertRowid);
+    }
+
+    /** The name the bot last posted under in this conversation, for archiving what it sends on its own. */
+    lastBotName(key: string): string | undefined {
+        const row = this.db
+            .prepare("SELECT sender_name FROM messages WHERE conversation_key = ? AND from_bot = 1 AND sender_name <> '' ORDER BY id DESC LIMIT 1")
+            .get(key) as Row | undefined;
+        return row ? String(row.sender_name) : undefined;
     }
 
     /** Finds a message by its Teams id, in one conversation or (for edits and deletes) any. */

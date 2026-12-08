@@ -201,6 +201,15 @@ In a group chat:
 
 **Approval requests for risky actions** (running commands, editing files…) are different: they always appear in Enconvo on the computer running the bot, not in Teams.
 
+## Messages the bot sends on its own
+
+An agent can post into a conversation later, without anyone writing first, through the `teams_bot/send` route (`conversation`, `text`). It is meant for reminders and follow-ups: the plugin has no scheduler, so the agent creates an Enconvo scheduled task (`cron` plugin) whose run calls `teams_bot/send`. Each agent chat is told how in its instructions.
+
+- The message is posted as a new message in the conversation, not as a reply; in a channel thread it goes into that thread.
+- It is archived as the bot's message, under the name the bot last posted with there, and shows in `teams_bot/history`.
+- To send, the bot needs the conversation's Bot Framework address (`serviceUrl`). It keeps the address of each conversation from the newest message Teams delivered there, never from reads through Graph, and only a Bot Connector address (`https://smba.trafficmanager.net/…` or `*.botframework.com`), since sends carry the bot's token. A conversation with no message delivered since this feature arrived is refused, with a note, until someone writes in it.
+- The route picks the conversation with the same rules as `teams_bot/history`: a name that matches several conversations is refused, and nothing is sent.
+
 ## Agents' long-term memory
 
 Everything above is about context **within one chat**. Beyond that, many agents (the main assistant, for example) have **Memory** on. Memory is long-term memory shared by **every chat** in Enconvo, including the owner's private chats. As a result:
@@ -235,4 +244,5 @@ Agents can also search only the current conversation: the `teams_bot/history` ro
   - Reply that quotes an earlier message: a `[Replying to <sender>: <text>]` line before the reply. Teams shows only a preview of the quoted message (often just an icon), so when the archive holds it the line carries the whole message (up to 1,500 characters) and a `[files of the quoted message: …]` line, and those files are handed to the agent with the reply. A message the archive does not hold keeps Teams' preview. Shapes checked live on 2026-12-07: Teams pushes `<quoted messageId="…"/>` with the preview in the HTML copy; Graph sends a `messageReference` attachment.
   - Not read: other card types (hero, thumbnail, Office 365 connector cards); Loop components, whose format Microsoft does not document.
 - The bot answers only with text (Markdown); it sends no files or cards.
+- **Sending on its own:** `teams_bot/send` reaches only conversations the bot has received a message in (and whose address it kept); it cannot start a new chat with someone. Scheduling is up to Enconvo's `cron` plugin; a reminder due while the computer is off or asleep is sent only if that task makes up missed runs.
 - Messages edited, deleted or restored in Teams are not changed in the agent chat; the agent hears of them only as `[Note: …]` lines on its next continued turn (see [Archive and search](#archive-and-search)). Checked live on 2026-12-05: in group chats with RSC, Teams sends these changes for messages without an @mention too; in channels, it sends them only for messages that @mention the bot, so edits and deletes of other channel replies never reach the bot. A change Teams does not send leaves the old text in the archive and with the agent.
