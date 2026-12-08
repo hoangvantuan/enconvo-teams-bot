@@ -36,3 +36,8 @@ Enconvo plugin `teams_bot`: forwards Microsoft Teams messages (1:1, group chats,
 - Run tests through `npm test`, never bare `tsx --test`: `scripts/test.mjs` points HOME at a temp folder. A test that still names an old `STORE_KEY` after a bump otherwise opens the real `teams.db` (happened once while building #13).
 
 <!-- /bmad:context -->
+
+## Process
+
+- Route work through BMad (`/bmad` shows the route). Build every story, feature or bug fix with the `bmad-build` skill, all steps in order (clarify, plan, implement, review, present); do not skip review. Only trivial typo/config edits skip it.
+- Larger work (several coupled stories) goes to the planning agents first, as BMad routes it.
