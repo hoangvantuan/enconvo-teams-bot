@@ -1,7 +1,7 @@
 {
   "$schema": "https://enconvo.com/schemas/extension.json",
   "name": "teams_bot",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "title": "Microsoft Teams Bot",
   "description": "Chat with Enconvo agents from Microsoft Teams: 1:1 chats, group chats and channel threads. Search a conversation's archived messages, and send a message (a reminder, a follow-up) into a Teams chat later.",
   "author": "hoangvantuan",
