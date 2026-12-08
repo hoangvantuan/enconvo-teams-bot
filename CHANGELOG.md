@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.1 — 2026-12-08
 
 - **The bot can @mention people:** a reply or a `teams_bot/send` message that writes `@` and a member's full display name (any case) now posts a real Teams mention, so the person is notified. The bot reads the conversation's members only when the text has an `@`; code and e-mail addresses are left alone. If the members cannot be read or Teams refuses the mentions, the message is still posted as plain text. Agents are told how to mention in their instructions (#49).
 
