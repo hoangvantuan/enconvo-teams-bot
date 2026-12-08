@@ -122,7 +122,23 @@ export interface ChangeEvent {
     queued: boolean;
 }
 
-export type BotEvent = TurnEvent | CommandEvent | HistoryEvent | ReactionEvent | ChangeEvent;
+/** An agent called `teams_bot/send` to post into a conversation on the bot's own. */
+export interface SendEvent {
+    type: "send";
+    /** The resolved conversation key; absent when the conversation could not be resolved. */
+    conversation?: string;
+    /** The text reached Teams. */
+    ok: boolean;
+    /** The route refused before calling Teams (no or ambiguous conversation, no serviceUrl, empty text). */
+    refused?: boolean;
+    /** Why Teams or the settings failed the send, cut to 300 characters. */
+    error?: string;
+    /** Messages posted (a long text is split). */
+    parts: number;
+    ms_total: number;
+}
+
+export type BotEvent = TurnEvent | CommandEvent | HistoryEvent | ReactionEvent | ChangeEvent | SendEvent;
 
 /** Free text from errors is cut to this, so an error that echoes a prompt leaks little of it. */
 export const ERROR_MAX_CHARS = 300;

@@ -9,6 +9,7 @@ src/
   api/                    Local API routes: teams_bot/<file name>
     start.ts  stop.ts  status.ts
     history.ts       teams_bot/history: search the archive of ONE conversation, load older messages from Teams
+    send.ts          teams_bot/send: post a message into ONE archived conversation on the bot's own (reminders)
     conversations.ts teams_bot/conversations: list the archived conversations
     on_api_server_started.ts   Startup hook: turns the bot back on if it was on
   lib/
@@ -23,10 +24,10 @@ src/
     auth.ts          Verifies Bot Framework and Entra ID JWTs (jose library)
     connector.ts     Gets the bot's token and sends messages or "typing" to Teams
     config.ts        Reads Settings, writes the log
-    events.ts        Writes the measurement log events.jsonl: turns, commands, history searches, reactions, edits and deletes (tested)
+    events.ts        Writes the measurement log events.jsonl: turns, commands, history searches, sends, reactions, edits and deletes (tested)
     tunnel.ts        Reverse SSH (optional)
     public-check.ts  Checks that Public URL reaches the bot that is running
-test/                Tests: teams, store, backfill, flow (runs the real handleMessage), history, config, connector, events
+test/                Tests: teams, store, backfill, flow (runs the real handleMessage), history, send, config, connector, events
 teams-app/           Teams app package template (manifest and icons)
 scripts/make-teams-app.mjs  Builds the Teams app package (.zip)
 skills/teams_bot/    Skill that tells agents how to use the archive
@@ -58,7 +59,11 @@ curl -X POST http://localhost:54535/api/teams_bot/stop   -H 'Content-Type: appli
 curl -X POST http://localhost:54535/api/teams_bot/history -H 'Content-Type: application/json' \
   -d '{"query":"project meeting","conversation":"19:abc@thread.v2"}'
 curl -X POST http://localhost:54535/api/teams_bot/conversations -H 'Content-Type: application/json' -d '{}'
+curl -X POST http://localhost:54535/api/teams_bot/send -H 'Content-Type: application/json' \
+  -d '{"conversation":"a:1xyz","text":"Reminder: send the Orion report today."}'
 ```
+
+`send` picks `conversation` with the same rules as `history` and posts to the `serviceUrl` kept from the newest message Teams delivered in that conversation (`POST /v3/conversations/{key}/activities`, not a reply). It answers `{sent: true, conversation, message_id, activity_ids}`; a refusal answers `sent: false` with a `note` and posts nothing, and a failure in Teams or missing App ID/Secret answers `sent: false` with an `error`.
 
 `history` requires `conversation`: a conversation key (from `teams_bot/conversations`), a chat ID, or part of a name matching exactly one conversation. Without it, or when the name matches several conversations, the route returns `mode: "refused"` with a `note` and searches nothing.
 
@@ -75,6 +80,7 @@ The bot writes each thing it does as one JSON line in `~/.config/enconvo/teams_b
 | `turn` | Each message the bot answers with an agent | `conversation`, `kind`, `message_id` (ID in `teams.db`), `agent`, `outcome` (`answered` · `question` · `failed` · `stopped` · `timeout` · `empty` · `error`), `error` (cut to 300 characters), `reply_failed` and `reply_error` (sending the answer to Teams failed: the user saw nothing), `ms_total`, `ms_gap` (backfill), `ms_agent`, `chat` (`continued` · `new`), `new_chat_reason`, `recap_messages` (old-chat messages given to the new chat), `retried_new_chat`, `answered_question`, `unseen`, `skipped`, `gap_added`, `gap_truncated`, `gap_failed`, `notes`, `prompt_chars` (0 when the message only sends a choice's value), `files`, `reply_chars` |
 | `command` | Each `/…` command | `name`, `ok`, `reply_failed`, `ms_total` |
 | `history` | Each time an agent calls `teams_bot/history` | `conversation`, `mode` (`error` when the search failed, with `error`), `query` (written by the agent, cut to 200 characters), `around`, `load_from_teams`, `results`, `ms_total` |
+| `send` | Each time an agent calls `teams_bot/send` | `conversation` (absent when it could not be resolved), `ok`, `refused` (the route sent nothing: no or ambiguous conversation, no `serviceUrl`, empty text), `error` (Teams or the settings failed the send), `parts` (messages posted), `ms_total` |
 | `reaction` | Someone adds or removes a reaction | `message_activity_id` (column `activity_id` in `teams.db`), `added`, `removed`, `user_id` |
 | `change` | Teams sends a `messageUpdate` or `messageDelete` | `conversation`, `kind`, `change` (`edited` · `deleted` · `restored`), `message_id` (ID in `teams.db`, when archived), `in_archive` (the change was applied to an archived message; false when the message is not archived or was already deleted), `queued` (the agent had already been given the message, so its next continued turn gets a `[Note: …]` line; see [conversations.md](conversations.md#archive-and-search)) |
 

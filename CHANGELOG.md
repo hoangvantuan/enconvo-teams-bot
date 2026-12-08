@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Agents can post into a Teams chat on their own:** new route `teams_bot/send` (`conversation`, `text`) posts a message into one archived conversation without waiting for someone to write, for reminders and follow-ups scheduled with Enconvo's `cron` plugin. The bot now keeps each conversation's `serviceUrl` from the newest message Teams delivers there (an existing `teams.db` gains the column on first open); a conversation with no message since then is refused with a note until someone writes in it.
+
 ## 1.5.2 — 2026-12-07
 
 - **A 1:1 forward of a message that @mentioned the bot is given once:** the bot's @mention is dropped from the forward as it is from the message, so the two match and the forward is no longer repeated in the body.
