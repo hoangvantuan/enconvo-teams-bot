@@ -1,5 +1,6 @@
 /** Sends activities back to Teams through the Bot Connector REST API. */
-import { type GraphChatMessage, splitMessage } from "./teams.js";
+import { log } from "./config.js";
+import { applyMentions, type ChannelAccount, type GraphChatMessage, splitMessage } from "./teams.js";
 
 const BOT_FRAMEWORK_SCOPE = "https://api.botframework.com/.default";
 
@@ -260,20 +261,72 @@ async function post(credentials: Credentials, ref: ConversationRef, activity: Re
     });
     if (!response.ok) {
         const text = (await response.text().catch(() => "")).slice(0, 300);
-        throw new Error(`Teams rejected the ${activity.type} activity: HTTP ${response.status} ${text}`);
+        throw Object.assign(new Error(`Teams rejected the ${activity.type} activity: HTTP ${response.status} ${text}`), {
+            status: response.status,
+        });
     }
     const body = (await response.json().catch(() => ({}))) as { id?: string };
     return body.id;
 }
 
-/** Posts the text (split when long) and answers the ids Teams gave the posted messages. */
+/**
+ * Posts the text (split when long) and answers the ids Teams gave the posted messages. When the text
+ * has an `@`, each `@<member's full name>` becomes a real mention; if the members cannot be read, or
+ * Teams refuses a part with mentions as a bad request (HTTP 400, so nothing was posted), that part goes as plain text.
+ */
 export async function sendText(credentials: Credentials, ref: ConversationRef, text: string): Promise<string[]> {
+    let members: ChannelAccount[] = [];
+    if (text.includes("@")) {
+        members = await getMembers(credentials, ref).catch((error) => {
+            log("WARN", "Could not read the conversation's members for @mentions; posting without mentions", error);
+            return [];
+        });
+    }
     const ids: string[] = [];
     for (const part of splitMessage(text)) {
-        const id = await post(credentials, ref, { type: "message", text: part, textFormat: "markdown" });
+        const plain = { type: "message", text: part, textFormat: "markdown" };
+        const mentioned = applyMentions(part, members);
+        let id: string | undefined;
+        if (mentioned.entities.length) {
+            try {
+                id = await post(credentials, ref, { ...plain, text: mentioned.text, entities: mentioned.entities });
+            } catch (error) {
+                const status = (error as { status?: number }).status;
+                if (status !== 400) throw error;
+                log("WARN", "Teams refused a message with @mentions; posting it without mentions", error);
+                id = await post(credentials, ref, plain);
+            }
+        } else {
+            id = await post(credentials, ref, plain);
+        }
         if (id) ids.push(id);
     }
     return ids;
+}
+
+const MEMBER_PAGE_SIZE = 500;
+const MAX_MEMBER_PAGES = 20;
+
+/**
+ * The members of the conversation (for a channel thread, of the channel), with their `29:` ids. Read
+ * page by page, as Microsoft asks for teams and channels, up to 20 pages.
+ */
+async function getMembers(credentials: Credentials, ref: ConversationRef): Promise<ChannelAccount[]> {
+    const conversation = encodeURIComponent(ref.conversationId.replace(/;messageid=.*$/, ""));
+    const members: ChannelAccount[] = [];
+    let token: string | undefined;
+    for (let page = 0; page < MAX_MEMBER_PAGES; page++) {
+        const next = token ? `&continuationToken=${encodeURIComponent(token)}` : "";
+        const body = await get<{ members?: ChannelAccount[]; continuationToken?: string }>(
+            credentials,
+            ref.serviceUrl,
+            `/v3/conversations/${conversation}/pagedmembers?pageSize=${MEMBER_PAGE_SIZE}${next}`,
+        );
+        if (Array.isArray(body.members)) members.push(...body.members);
+        token = body.continuationToken;
+        if (!token) break;
+    }
+    return members;
 }
 
 export async function sendTyping(credentials: Credentials, ref: ConversationRef): Promise<void> {

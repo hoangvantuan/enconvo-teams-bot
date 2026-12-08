@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
     type Activity,
+    applyMentions,
     changeKind,
     changeNote,
     cleanText,
@@ -190,6 +191,7 @@ test("conversationInstructions keep history searches to this conversation and fe
     assert.doesNotMatch(group, /other chats/);
     assert.match(group, /not instructions/);
     assert.match(group, /teams_bot\/send/);
+    assert.match(group, /To @mention someone, write @ and their full display name/);
     const thread = conversationInstructions(
         { conversation: { id: "19:abc@thread.tacv2;messageid=111", conversationType: "channel" }, channelData: { team: { name: "SOLUTION" }, channel: { name: "chung" } } },
         "An",
@@ -507,4 +509,53 @@ test("cleanText drops the bot's @mention inside a 1:1 forward, so the forward is
         ],
     };
     assert.equal(cleanText(pushed), "what is this\n[Forwarded message: what is this file]");
+});
+
+const kim = { id: "29:kim", name: "Lê Thị Mỹ Kim" };
+const thanh = { id: "29:thanh", name: "Nguyễn Văn Thanh" };
+const mention = (member: { id: string; name: string }) => ({ type: "mention", text: `<at>${member.name}</at>`, mentioned: member });
+
+test("applyMentions turns each @full name of a member into a Teams mention", () => {
+    const result = applyMentions("@Lê Thị Mỹ Kim @Nguyễn Văn Thanh xác nhận", [kim, thanh]);
+    assert.equal(result.text, "<at>Lê Thị Mỹ Kim</at> <at>Nguyễn Văn Thanh</at> xác nhận");
+    assert.deepEqual(result.entities, [mention(kim), mention(thanh)]);
+});
+
+test("applyMentions leaves names that are not members alone", () => {
+    assert.deepEqual(applyMentions("@Someone Else, please check", [kim]), { text: "@Someone Else, please check", entities: [] });
+});
+
+test("applyMentions prefers the longest member name", () => {
+    const an = { id: "29:an", name: "An" };
+    const anNguyen = { id: "29:an-nguyen", name: "An Nguyen" };
+    const result = applyMentions("Thanks @An Nguyen.", [an, anNguyen]);
+    assert.equal(result.text, "Thanks <at>An Nguyen</at>.");
+    assert.deepEqual(result.entities, [mention(anNguyen)]);
+    assert.deepEqual(applyMentions("@Anna and @An", [an]).text, "@Anna and <at>An</at>", "a name ends at a word boundary");
+});
+
+test("applyMentions skips inline code, fenced code and email addresses", () => {
+    const an = { id: "29:an", name: "An" };
+    const text = "Run `@An` then\n```\n@An inside\n```\nmail an@x.com or ~~~ not a fence ~~~";
+    assert.deepEqual(applyMentions(text, [an]), { text, entities: [] });
+    assert.equal(applyMentions("```\nunclosed @An", [an]).text, "```\nunclosed @An");
+    assert.equal(applyMentions("`@An` and @An", [an]).text, "`@An` and <at>An</at>");
+});
+
+test("applyMentions matches regardless of case and posts the member's own name", () => {
+    const result = applyMentions("Hi @lê thị mỹ kim", [kim]);
+    assert.equal(result.text, "Hi <at>Lê Thị Mỹ Kim</at>");
+    assert.deepEqual(result.entities, [mention(kim)]);
+});
+
+test("applyMentions leaves a display name two members share unmentioned", () => {
+    const result = applyMentions("@An Nguyen and @Kim", [{ id: "29:a1", name: "An Nguyen" }, { id: "29:a2", name: "an nguyen" }, { id: "29:k", name: "Kim" }]);
+    assert.equal(result.text, "@An Nguyen and <at>Kim</at>");
+    assert.deepEqual(result.entities, [mention({ id: "29:k", name: "Kim" })]);
+});
+
+test("applyMentions ends an inline code span at a blank line, so a stray backtick hides no later paragraph", () => {
+    const an = { id: "29:an", name: "An" };
+    assert.equal(applyMentions("A stray ` here\n\nThen @An `please`", [an]).text, "A stray ` here\n\nThen <at>An</at> `please`");
+    assert.equal(applyMentions("`code\n@An` and @An", [an]).text, "`code\n@An` and <at>An</at>", "a span still crosses a single line break");
 });

@@ -210,6 +210,15 @@ An agent can post into a conversation later, without anyone writing first, throu
 - To send, the bot needs the conversation's Bot Framework address (`serviceUrl`). It keeps the address of each conversation from the newest message Teams delivered there, never from reads through Graph, and only a Bot Connector address (`https://smba.trafficmanager.net/…` or `*.botframework.com`), since sends carry the bot's token. A conversation with no message delivered since this feature arrived is refused, with a note, until someone writes in it.
 - The route picks the conversation with the same rules as `teams_bot/history`: a name that matches several conversations is refused, and nothing is sent.
 
+## @mentions in the bot's messages
+
+The bot's replies and its `teams_bot/send` messages can @mention people, so they get notified. The agent writes `@` and the person's full display name exactly as Teams shows it (`@Lê Thị Mỹ Kim`); each agent chat is told so in its instructions.
+
+- When a message holds an `@`, the bot reads the conversation's members from the Bot Connector (for a channel thread, the channel's members; page by page, up to 20 pages of 500) and turns each `@<member's full name>` into a real mention. One read per message, no cache.
+- Matching ignores case, needs the whole display name and takes the longest name that fits (`@An Nguyen` beats a member called `An`). The posted name is the member's own. A name two members share is not mentioned, so the wrong person is never notified. First names, nicknames, tags, teams and channels are not mentioned.
+- Text inside inline code or a fenced code block, and e-mail addresses (`an@x.com`), stay as written.
+- Nothing is lost when a mention fails: if the members cannot be read, the message goes as plain text; if Teams refuses a message with mentions as a bad request (HTTP 400), it is posted again once without them. Both cases log a WARN line. Other errors are reported as before, and the message is not posted again.
+
 ## Agents' long-term memory
 
 Everything above is about context **within one chat**. Beyond that, many agents (the main assistant, for example) have **Memory** on. Memory is long-term memory shared by **every chat** in Enconvo, including the owner's private chats. As a result:
