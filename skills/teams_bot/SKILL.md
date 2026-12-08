@@ -4,7 +4,7 @@ description: >
   Chat with Enconvo agents from Microsoft Teams: 1:1 chats, group chats and channel threads. Search a conversation's archived messages, and send a message (a reminder, a follow-up) into a Teams chat later.
 metadata:
   author: hoangvantuan
-  version: "1.6.0"
+  version: "1.6.1"
 ---
 # Teams Bot archive
 
@@ -39,7 +39,9 @@ text and files here too.
 - `teams_bot/send` — post a message into ONE conversation without waiting for someone to write first.
   - `conversation` (**required**): chosen by the same rules as for `teams_bot/history`. The bot must have
     received at least one message in that conversation since it started keeping the address to send to.
-  - `text` (**required**): the message, as Markdown. Long text is split into several messages.
+  - `text` (**required**): the message, as Markdown. Long text is split into several messages. To
+    @mention someone, write `@` and their full display name exactly as Teams shows it
+    (`@Lê Thị Mỹ Kim`); a member of the conversation is then notified. Other names stay plain text.
   - Answers `{"sent": true, "conversation", "message_id", "activity_ids"}`; the message is archived as the
     bot's and shows in `teams_bot/history`. When it refuses (no, unknown or ambiguous conversation, no
     address yet, empty text) it answers `sent: false` with a `note` and posts nothing. When Teams or the

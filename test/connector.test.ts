@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MAX_RETRY_WAIT_MS, mayDownload, needsBotToken, PAGE_DELAY_MS, readChatMessages, readThreadMessages } from "../src/lib/connector.ts";
+import { MAX_RETRY_WAIT_MS, mayDownload, needsBotToken, PAGE_DELAY_MS, readChatMessages, readThreadMessages, sendText } from "../src/lib/connector.ts";
 
 const credentials = { appId: "app", appPassword: "secret", tenantId: "tenant" };
 const message = (minute: number) => ({ id: String(minute), createdDateTime: `2026-12-03T10:${String(minute).padStart(2, "0")}:00.5Z` });
@@ -236,5 +236,86 @@ test("only the Bot Connector's own hosts get the bot token, and only https names
     assert.equal(mayDownload("https://contoso.sharepoint.com/a.png"), true);
     for (const url of ["http://example.com/a.png", "https://127.0.0.1/a", "https://10.0.0.5/a", "https://[::1]/a", "https://localhost/a", "https://printer.local/a", "file:///etc/passwd"]) {
         assert.equal(mayDownload(url), false, url);
+    }
+});
+
+interface Call {
+    url: string;
+    method: string;
+    body?: { text?: string; entities?: unknown[] };
+}
+
+/** Plays the Bot Connector: answers the members read and each post in turn, and records the calls. */
+function fakeConnector(options: { members?: (url: string) => Response; posts?: Array<() => Response> } = {}): Call[] {
+    const calls: Call[] = [];
+    let post = 0;
+    globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("login.microsoftonline.com")) return Response.json({ access_token: "t", expires_in: 3600 });
+        const method = init?.method ?? "GET";
+        calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+        if (method === "GET") return (options.members ?? (() => Response.json({ members: [] })))(url);
+        const steps = options.posts ?? [];
+        const step = steps[post++];
+        return step ? step() : Response.json({ id: `m${post}` });
+    }) as typeof fetch;
+    return calls;
+}
+
+/** Two pages of members: Kim on the first, Thanh on the second, behind a continuation token. */
+const members = (url: string) =>
+    new URL(url).searchParams.get("continuationToken") === "next/page+1"
+        ? Response.json({ members: [{ id: "29:thanh", name: "Nguyễn Văn Thanh" }] })
+        : Response.json({ members: [{ id: "29:kim", name: "Lê Thị Mỹ Kim", aadObjectId: "a" }], continuationToken: "next/page+1" });
+const group = { serviceUrl: "https://smba.trafficmanager.net/emea/", conversationId: "19:g@thread.v2" };
+
+test("sendText posts @full names of members as Teams mentions", async () => {
+    const calls = fakeConnector({ members });
+    const ids = await sendText(credentials, group, "@Lê Thị Mỹ Kim @nguyễn văn thanh xác nhận");
+    assert.deepEqual(ids, ["m1"]);
+    assert.equal(calls[0].url, "https://smba.trafficmanager.net/emea/v3/conversations/19%3Ag%40thread.v2/pagedmembers?pageSize=500");
+    assert.equal(calls[1].url, "https://smba.trafficmanager.net/emea/v3/conversations/19%3Ag%40thread.v2/pagedmembers?pageSize=500&continuationToken=next%2Fpage%2B1");
+    assert.equal(calls[2].body?.text, "<at>Lê Thị Mỹ Kim</at> <at>Nguyễn Văn Thanh</at> xác nhận");
+    assert.deepEqual(calls[2].body?.entities, [
+        { type: "mention", text: "<at>Lê Thị Mỹ Kim</at>", mentioned: { id: "29:kim", name: "Lê Thị Mỹ Kim" } },
+        { type: "mention", text: "<at>Nguyễn Văn Thanh</at>", mentioned: { id: "29:thanh", name: "Nguyễn Văn Thanh" } },
+    ]);
+});
+
+test("sendText reads a channel thread's members from the channel, without the message id", async () => {
+    const calls = fakeConnector({ members });
+    await sendText(credentials, { ...group, conversationId: "19:c@thread.tacv2;messageid=111", replyToId: "111" }, "Hi @Lê Thị Mỹ Kim");
+    assert.equal(calls[0].url, "https://smba.trafficmanager.net/emea/v3/conversations/19%3Ac%40thread.tacv2/pagedmembers?pageSize=500");
+    assert.equal(calls[2].body?.entities?.length, 1);
+});
+
+test("sendText does not read the members when the text has no @", async () => {
+    const calls = fakeConnector({ members });
+    await sendText(credentials, group, "Plain reply");
+    assert.deepEqual(calls.map((c) => c.method), ["POST"]);
+    assert.deepEqual(calls[0].body, { type: "message", text: "Plain reply", textFormat: "markdown" });
+});
+
+test("sendText posts plain text when the members cannot be read", async () => {
+    const calls = fakeConnector({ members: () => new Response("no", { status: 500 }) });
+    const ids = await sendText(credentials, group, "Hi @Lê Thị Mỹ Kim");
+    assert.deepEqual(ids, ["m1"]);
+    assert.deepEqual(calls[1].body, { type: "message", text: "Hi @Lê Thị Mỹ Kim", textFormat: "markdown" });
+});
+
+test("sendText posts a message again without mentions when Teams rejects them", async () => {
+    const calls = fakeConnector({ members, posts: [() => new Response("bad mention", { status: 400 })] });
+    const ids = await sendText(credentials, group, "Hi @Lê Thị Mỹ Kim");
+    assert.deepEqual(ids, ["m2"]);
+    assert.deepEqual(calls.map((c) => c.method), ["GET", "GET", "POST", "POST"]);
+    assert.equal(calls[2].body?.entities?.length, 1);
+    assert.deepEqual(calls[3].body, { type: "message", text: "Hi @Lê Thị Mỹ Kim", textFormat: "markdown" });
+});
+
+test("sendText does not post twice when Teams fails a message for another reason than a bad request", async () => {
+    for (const status of [403, 429, 503]) {
+        const calls = fakeConnector({ members, posts: [() => new Response("no", { status })] });
+        await assert.rejects(sendText(credentials, group, "Hi @Lê Thị Mỹ Kim"), new RegExp(`HTTP ${status}`));
+        assert.deepEqual(calls.map((c) => c.method), ["GET", "GET", "POST"], String(status));
     }
 });
