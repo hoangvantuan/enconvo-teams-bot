@@ -1,8 +1,7 @@
 ---
 name: teams_bot
 description: >
-  Chat with Enconvo agents from Microsoft Teams: 1:1 chats, group chats and channel threads. Search a
-  conversation's archived messages, and send a message (a reminder, a follow-up) into a Teams chat later.
+  Chat with Enconvo agents from Microsoft Teams: 1:1 chats, group chats and channel threads. Search a conversation's archived messages, and send a message (a reminder, a follow-up) into a Teams chat later.
 metadata:
   author: hoangvantuan
   version: "1.5.2"

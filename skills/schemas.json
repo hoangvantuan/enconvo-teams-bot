@@ -34,6 +34,17 @@
     }
   },
   {
+    "name": "send",
+    "title": "send",
+    "description": "Posts a message into ONE Microsoft Teams conversation the bot is already in, without waiting for someone to write first: for reminders and follow-ups, typically called by an Enconvo scheduled task (`cron`). The conversation must be archived and must have sent the bot at least one message. Answers `{sent: true, conversation, message_id, activity_ids}`; when it refuses it answers `sent: false` with a `note` and posts nothing, and when Teams fails it answers `sent: false` with an `error`.",
+    "routePath": "teams_bot/send",
+    "parameters": {
+      "type": "object",
+      "properties": {},
+      "required": []
+    }
+  },
+  {
     "name": "start",
     "title": "start",
     "description": "Starts the Microsoft Teams bot with the saved settings (or restarts it after a settings change) and keeps it on across Enconvo restarts. Answers the bot's status.",
