@@ -48,12 +48,14 @@ text and files here too.
     matching several channels is refused. The answer's `conversation` is the new thread's key: pass it
     later to post into that thread. Refused for 1:1 and group chats, and for a channel where the bot has
     not received a message yet. A bot's post cannot have a Teams subject line; for a title, start the
-    text with a bold level-1 heading (`# **Daily cost report 2026-12-09**`), which Teams shows large.
+    text with a bold level-1 heading (`# **Daily cost report 2026-12-09**`), which Teams shows as a
+    separate line a little larger than the body (not bold under Extended Markdown, seen live 2026-12-09).
     A plain first line does not work as a title: it runs into the body (see `text`).
   - `text` (**required**): the message, as Markdown. Teams renders it as Extended Markdown: tables, fenced
     code blocks (with a language for highlighting), images (`![alt](https://…)`), task lists and math
     (`$…$`, `$$…$$`) work; HTML does not. Outside code, write a literal dollar sign as `\$`, or text
-    between two `$` becomes math. Long text is split into several messages. Teams may
+    between two `$` becomes math. Seen live on 2026-12-09 (Teams desktop): tables, highlighted code,
+    task lists, math, `\$` and @mentions all render. Long text is split into several messages. Teams may
     show two paragraphs with no gap even when a blank line separates them (seen live, #58), while a
     list keeps a visible gap. To @mention someone, write `@` and their full display name exactly as Teams shows it
     (`@Lê Thị Mỹ Kim`); a member of the conversation is then notified. Other names stay plain text.
