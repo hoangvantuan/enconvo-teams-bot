@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.8.0 — 2026-12-09
 
 - **Agents can send Adaptive Cards:** `teams_bot/send` takes an optional `card` (an Adaptive Card JSON object, schema up to 1.6, at most 80 KB), with or without `new_thread`. `text` stays required and becomes the notification preview and the card's `fallbackText`. A card that fails the checks (not an object, wrong `type`, version over 1.6, too large, a `${…}` template left in) or that Teams refuses is not sent: the route answers `sent: false` with a `note` or an `error`, and never falls back to text. The archive keeps the text, the card's words as `[Card: …]` and the card itself. `SKILL.md` has recipes for a fact report, a table, a link list and a form (#57).
 - **Card buttons and inputs reach the agent:** pressing an `Action.Submit` or `Action.Execute` button on a card is archived as the person's message, as readable text (`[Card button: "Approve" on the card "…"]` followed by one `id: value` line per input), and runs a turn with the conversation's agent, with no @mention needed. Allowed users and the tenant check apply as for messages. An `Action.Execute` press is answered at once with a short "Got it, working on it." notice. A card stays pressable, so `SKILL.md` tells agents to check the history before a button does something real, to avoid doing it twice (#57).
