@@ -208,6 +208,70 @@ test("splitMessage cuts long replies at line breaks", () => {
     assert.deepEqual(splitMessage("short", 100), ["short"]);
 });
 
+/** Every part fits, and opens and closes its fences in pairs. */
+function assertWholeParts(parts: string[], limit: number) {
+    for (const part of parts) {
+        assert.ok(part.length <= limit, `part of ${part.length} characters is over ${limit}`);
+        assert.equal((part.match(/^```/gm) ?? []).length % 2, 0, `unbalanced fence in:\n${part}`);
+    }
+}
+
+test("splitMessage closes a code block at the end of a part and reopens it, with its language, in the next", () => {
+    const code = Array.from({ length: 30 }, (_, i) => `line ${String(i).padStart(2, "0")}`).join("\n");
+    const parts = splitMessage(`intro\n\`\`\`ts\n${code}\n\`\`\`\nafter`, 100);
+    assert.ok(parts.length > 1);
+    assertWholeParts(parts, 100);
+    assert.match(parts[0], /\n```$/);
+    for (const part of parts.slice(1, -1)) assert.match(part, /^```ts\n/);
+    assert.equal(parts.join("\n").replace(/\n```\n```ts/g, ""), `intro\n\`\`\`ts\n${code}\n\`\`\`\nafter`);
+});
+
+test("splitMessage cuts before a code block when the part is at least half full", () => {
+    const text = `${"x".repeat(60)}\n\`\`\`\n${"code\n".repeat(10)}\`\`\``;
+    const parts = splitMessage(text, 100);
+    assert.deepEqual(parts, ["x".repeat(60), `\`\`\`\n${"code\n".repeat(10)}\`\`\``]);
+});
+
+test("splitMessage repeats a table's header and delimiter rows in the next part", () => {
+    const header = "| a | b |\n|---|---|";
+    const rows = Array.from({ length: 20 }, (_, i) => `| ${i} | x |`);
+    const parts = splitMessage(`${header}\n${rows.join("\n")}`, 100);
+    assert.ok(parts.length > 1);
+    assertWholeParts(parts, 100);
+    for (const part of parts) assert.ok(part.startsWith(`${header}\n|`), `part does not start with the header:\n${part}`);
+    assert.deepEqual(parts.flatMap((part) => part.split("\n").slice(2)), rows);
+});
+
+test("splitMessage cuts plain text at line breaks and keeps every line", () => {
+    const lines = Array.from({ length: 40 }, (_, i) => `plain line ${i}`);
+    const parts = splitMessage(lines.join("\n"), 100);
+    assert.ok(parts.length > 3);
+    assertWholeParts(parts, 100);
+    assert.deepEqual(parts.join("\n").split("\n"), lines);
+});
+
+test("splitMessage closes an indented ~~~~ fence with its own marker and lead, past a shorter fence inside it", () => {
+    const body = ["```", ...Array.from({ length: 15 }, (_, i) => `inner ${i}`), "```"].map((line) => `   ${line}`).join("\n");
+    const parts = splitMessage(`1. Step\n   ~~~~md\n${body}\n   ~~~~`, 100);
+    assert.ok(parts.length > 1);
+    for (const part of parts.slice(0, -1)) assert.match(part, /\n {3}~~~~$/);
+    for (const part of parts.slice(1)) assert.match(part, /^ {3}~~~~md\n/);
+});
+
+test("splitMessage takes a line with inline ``` code for text, not a fence", () => {
+    const text = `\`\`\`npm i\`\`\` to install\n${"word\n".repeat(30)}end`;
+    const parts = splitMessage(text, 100);
+    assert.ok(parts.length > 1);
+    assert.equal(parts.join("\n"), text); // nothing closed, reopened or repeated
+});
+
+test("splitMessage cuts a code line longer than the limit and still closes and reopens the fence", () => {
+    const parts = splitMessage(`\`\`\`\n${"y".repeat(250)}\n\`\`\``, 100);
+    assert.ok(parts.length > 2);
+    assertWholeParts(parts, 100);
+    assert.equal(parts.map((part) => part.replace(/^```\n|\n```$/g, "")).join(""), "y".repeat(250));
+});
+
 test("graphMessageToActivity reads a Graph chat message like a Teams activity", () => {
     const bot = { appId: "app-1", name: "Helper Bot" };
     const chat = { id: "19:abc@thread.v2", tenantId: "t" };
