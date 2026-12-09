@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createChannelThread, MAX_RETRY_WAIT_MS, mayDownload, needsBotToken, PAGE_DELAY_MS, readChatMessages, readThreadMessages, sendCard, sendText } from "../src/lib/connector.ts";
+import { createChannelThread, MAX_RETRY_WAIT_MS, mayDownload, needsBotToken, PAGE_DELAY_MS, readChatMessages, readThreadMessages, sendCard, sendText, updateCard } from "../src/lib/connector.ts";
 
 const credentials = { appId: "app", appPassword: "secret", tenantId: "tenant" };
 const message = (minute: number) => ({ id: String(minute), createdDateTime: `2026-12-03T10:${String(minute).padStart(2, "0")}:00.5Z` });
@@ -425,4 +425,21 @@ test("createChannelThread with a card builds the key from the activity id and fa
     const calls = fakeConnector({ posts: [() => new Response("bad card", { status: 400 })] });
     await assert.rejects(createChannelThread(credentials, channel, "Report", card as never), /HTTP 400/);
     assert.equal(calls.length, 1, "a refused card is not posted again as text");
+});
+
+test("updateCard replaces the card activity in place, and a refusal throws with the status", async () => {
+    const card = { type: "AdaptiveCard", version: "1.5", body: [{ type: "TextBlock", text: "Handled" }] } as never;
+    const calls = fakeConnector();
+    await updateCard(credentials, group, "1733", "Leave request", card);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].method, "PUT");
+    assert.equal(calls[0].url, "https://smba.trafficmanager.net/emea/v3/conversations/19%3Ag%40thread.v2/activities/1733");
+    assert.deepEqual(calls[0].body, {
+        type: "message",
+        summary: "Leave request",
+        attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", content: card }],
+        id: "1733",
+    });
+    fakeConnector({ posts: [() => new Response("bad", { status: 400 })] });
+    await assert.rejects(updateCard(credentials, group, "1733", "Leave request", card), (error: Error & { status?: number }) => /update: HTTP 400/.test(error.message) && error.status === 400);
 });

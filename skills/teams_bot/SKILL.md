@@ -63,9 +63,13 @@ text and files here too.
     cannot give (facts, columns, tables, inputs, buttons); see [Send a card](#send-a-card). Works with and
     without `new_thread`. `text` is still required: it becomes the notification preview and the card's
     `fallbackText` (when the card has none), and is not shown as a separate message.
+  - `single_use` (optional, with `card`): `true` makes the card single-use: only the first press of an
+    `Action.Submit` or `Action.Execute` button by an allowed person runs a turn; see **Single-use cards**
+    under [Send a card](#send-a-card). The card must have at least one such button.
   - Answers `{"sent": true, "conversation", "message_id", "activity_ids"}`; the message is archived as the
     bot's and shows in `teams_bot/history`. When it refuses (no, unknown or ambiguous conversation, a
-    channel named without a thread key, no address yet, empty text, a card that fails the checks) it
+    channel named without a thread key, no address yet, empty text, a card that fails the checks,
+    `single_use` without a card or on a card with no `Action.Submit`/`Action.Execute` button) it
     answers `sent: false` with a `note` and posts nothing. When Teams or the bot's settings fail it, it answers `sent: false` with an
     `error`. If a new thread was created but a later part of a long text failed, it answers `sent: true`
     with the new thread's key and a `note`: send the rest to that key, not as another new thread.
@@ -109,10 +113,27 @@ comment: looks good
   `text`); the part is left out when the archive does not hold it.
 - `Action.Execute` needs card `version` `"1.5"` or higher. The person who pressed sees a short notice "Got it,
   working on it." at once; the agent's answer follows as a normal message. The card itself is not changed.
-- A card stays pressable: every press, by anyone allowed, days later too, is a new turn, and nothing removes
-  repeats. Treat a press as a request, not a command. Before a button does something real (approve, send,
-  change data), read `teams_bot/history` of the conversation; when an earlier press on the same card was
-  already handled, say so and do not do it again.
+- A card sent without `single_use` stays pressable: every press, by anyone allowed, days later too, is a new
+  turn, and nothing removes repeats. Treat a press as a request, not a command. Before a button does
+  something real (approve, send, change data), read `teams_bot/history` of the conversation; when an
+  earlier press on the same card was already handled, say so and do not do it again. For a card whose
+  answer should count once (an approval, a choice), send it with `single_use: true` instead.
+
+**Single-use cards.** Send the card with `"single_use": true` (it needs at least one `Action.Submit` or
+`Action.Execute` button). Then:
+
+- The first press by an allowed person uses the card. The bot replaces the card in Teams, for everyone,
+  with the same card without its `Action.Submit`/`Action.Execute` buttons and tap targets (other buttons
+  stay) and a line "Handled by {name} on {date} at {time}", then runs the turn as usual.
+- Any later press runs no turn, also when Teams still shows the old card (slow refresh, a failed update).
+  An `Action.Submit` press gets the reply "This card was already used by {name} on {date} at {time} UTC.";
+  an `Action.Execute` press gets the notice "This card was already used." on the card. The press is still
+  archived.
+- An `Action.Execute` press that arrives while the first press is still queued gets "Got it, working on
+  it." at once, and then nothing runs and no message follows.
+- Limits: the card counts as used from the first press on, even when your turn then fails; send a new
+  card if the answer must be given again. A press from someone not in Allowed users does not use the card.
+  If the update in Teams fails, the buttons stay visible but still run nothing.
 
 Recipes (each passes the route's checks; copy one and change the content):
 

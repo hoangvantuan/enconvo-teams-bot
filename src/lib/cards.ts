@@ -63,3 +63,51 @@ export function cardArchiveText(text: string, card: IAdaptiveCard): string {
     const words = attachmentText({ contentType: ADAPTIVE_CARD, content: card });
     return words ? `${text}\n${words}` : text;
 }
+
+/** The buttons whose press runs an agent turn; a single-use card loses them once used. */
+const PRESS_TYPES = new Set(["Action.Submit", "Action.Execute"]);
+
+function isPress(node: unknown): boolean {
+    return Boolean(node) && typeof node === "object" && PRESS_TYPES.has(String((node as { type?: unknown }).type));
+}
+
+/** Whether the card has an Action.Submit or Action.Execute button or tap target anywhere (show-card cards included). */
+export function hasPressAction(node: unknown): boolean {
+    if (isPress(node)) return true;
+    if (!node || typeof node !== "object") return false;
+    return Object.values(node).some(hasPressAction);
+}
+
+/** A copy of `node` without Submit/Execute buttons and tap targets, and without the action sets that leaves empty. */
+function withoutPresses(node: unknown): unknown {
+    if (Array.isArray(node)) {
+        return node
+            .filter((item) => !isPress(item))
+            .map(withoutPresses)
+            .filter((item) => !((item as { type?: unknown })?.type === "ActionSet" && !((item as { actions?: unknown[] }).actions ?? []).length));
+    }
+    if (!node || typeof node !== "object") return node;
+    const copy: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(node)) {
+        if (isPress(value)) continue;
+        const kept = withoutPresses(value);
+        // A card's own `actions` list left empty goes; an ActionSet left empty is dropped by its parent list.
+        if (key === "actions" && Array.isArray(kept) && !kept.length && (node as { type?: unknown }).type !== "ActionSet") continue;
+        copy[key] = kept;
+    }
+    return copy;
+}
+
+/**
+ * A used single-use card as Teams shows it afterwards: the same card without its Action.Submit and
+ * Action.Execute buttons and tap targets (other buttons, such as Action.OpenUrl, stay), with a subtle line
+ * saying who handled it and when. The time uses the card's `{{DATE()}}`/`{{TIME()}}` functions, so each
+ * reader sees it in their own time zone. Never changes the given card.
+ */
+export function handledCard(card: IAdaptiveCard, name: string, at: Date): IAdaptiveCard {
+    const copy = withoutPresses(card) as Record<string, unknown>;
+    const time = at.toISOString().replace(/\.\d{3}Z$/, "Z");
+    const line = { type: "TextBlock", text: `Handled by ${name} on {{DATE(${time},SHORT)}} at {{TIME(${time})}}`, isSubtle: true, wrap: true };
+    copy.body = [...(Array.isArray(copy.body) ? copy.body : []), line];
+    return copy as unknown as IAdaptiveCard;
+}

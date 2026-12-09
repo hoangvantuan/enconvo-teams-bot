@@ -247,14 +247,18 @@ export interface ConversationRef {
     replyToId?: string;
 }
 
-async function post(credentials: Credentials, ref: ConversationRef, activity: Record<string, unknown>): Promise<string | undefined> {
+/**
+ * Posts an activity (a reply when `ref.replyToId` is set); with `PUT`, replaces the activity `ref.replyToId`
+ * names instead.
+ */
+async function post(credentials: Credentials, ref: ConversationRef, activity: Record<string, unknown>, method: "POST" | "PUT" = "POST"): Promise<string | undefined> {
     const base = ref.serviceUrl.replace(/\/$/, "");
     const conversation = encodeURIComponent(ref.conversationId);
     const url = ref.replyToId
         ? `${base}/v3/conversations/${conversation}/activities/${encodeURIComponent(ref.replyToId)}`
         : `${base}/v3/conversations/${conversation}/activities`;
     const response = await fetch(url, {
-        method: "POST",
+        method,
         headers: {
             Authorization: `Bearer ${await getBotToken(credentials)}`,
             "Content-Type": "application/json",
@@ -263,7 +267,7 @@ async function post(credentials: Credentials, ref: ConversationRef, activity: Re
     });
     if (!response.ok) {
         const text = (await response.text().catch(() => "")).slice(0, 300);
-        throw Object.assign(new Error(`Teams rejected the ${activity.type} activity: HTTP ${response.status} ${text}`), {
+        throw Object.assign(new Error(`Teams rejected the ${activity.type} activity${method === "PUT" ? " update" : ""}: HTTP ${response.status} ${text}`), {
             status: response.status,
         });
     }
@@ -408,6 +412,14 @@ export function cardActivity(text: string, card: IAdaptiveCard): Record<string, 
 export async function sendCard(credentials: Credentials, ref: ConversationRef, text: string, card: IAdaptiveCard): Promise<string[]> {
     const id = await post(credentials, ref, cardActivity(text, card));
     return id ? [id] : [];
+}
+
+/**
+ * Replaces the card activity `activityId` the bot posted with {@link cardActivity}(`text`, `card`), for
+ * everyone in the conversation (`PUT /v3/conversations/{id}/activities/{activityId}`). Throws as a post does.
+ */
+export async function updateCard(credentials: Credentials, ref: ConversationRef, activityId: string, text: string, card: IAdaptiveCard): Promise<void> {
+    await post(credentials, { serviceUrl: ref.serviceUrl, conversationId: ref.conversationId, replyToId: activityId }, { ...cardActivity(text, card), id: activityId }, "PUT");
 }
 
 /** On an error thrown by {@link createChannelThread} after the root post was created: the thread and what was posted. */

@@ -59,6 +59,7 @@ beforeEach(() => {
             return [`17350000000${cards.length}`];
         },
         sendTyping: async () => undefined,
+        updateCard: async () => undefined,
         createChannelThread: async (_credentials, ref, text, card) => {
             if (failWith) throw failWith;
             creates.push({ ref, text, card });
@@ -456,6 +457,7 @@ test("E1: a later part failing after the post was created archives the new threa
         sendText: async () => [],
         sendCard: async () => [],
         sendTyping: async () => undefined,
+        updateCard: async () => undefined,
         createChannelThread: async () => {
             throw Object.assign(new Error("Teams rejected the message activity: HTTP 503 busy"), {
                 createdThread: { conversationId: "19:chan@thread.tacv2;messageid=1735", activityIds: ["1735"], postedText: "part one" },
@@ -589,4 +591,58 @@ test("without card, a send passes no card to the transport", async () => {
     await send({ conversation: "19:chan@thread.tacv2", text: "Report", new_thread: true });
     assert.equal(creates[0].card, undefined);
     assert.equal(cards.length, 0);
+});
+
+// ---- single-use cards (#68) ---------------------------------------------------
+
+const formCard = {
+    type: "AdaptiveCard",
+    body: [{ type: "TextBlock", text: "Approve the leave?" }],
+    actions: [{ type: "Action.Submit", title: "Approve", data: { decision: "approve" } }],
+};
+
+test("U1: a single_use card is sent and remembered as single-use in its conversation", async () => {
+    const result = await send({ conversation: "a:1xyz", text: "Leave request", card: formCard, single_use: true });
+    assert.equal(result.sent, true);
+    assert.equal(cards.length, 1);
+    assert.deepEqual(store.getState("a:1xyz").singleUseCards, { "173500000001": {} });
+});
+
+test("U2: a single_use card with new_thread is remembered in the new thread", async () => {
+    const result = await send({ conversation: "19:chan@thread.tacv2", text: "Leave request", card: formCard, new_thread: true, single_use: true });
+    assert.equal(result.sent, true);
+    assert.deepEqual(store.getState(result.conversation!).singleUseCards, { "173400000001": {} });
+});
+
+test("U3: a card sent without single_use is not remembered", async () => {
+    await send({ conversation: "a:1xyz", text: "Leave request", card: formCard });
+    assert.equal(store.getState("a:1xyz").singleUseCards, undefined);
+});
+
+test("R7: single_use without a card, or on a card with no Submit or Execute button, sends nothing and says why", async () => {
+    for (const params of [{ conversation: "a:1xyz" }, { conversation: "19:chan@thread.tacv2", new_thread: true }]) {
+        const noCard = await send({ ...params, text: "Leave request", single_use: true });
+        assert.equal(noCard.sent, false);
+        assert.match(noCard.note ?? "", /^Nothing was sent: "single_use" needs a "card"/);
+        const noButton = await send({ ...params, text: "Report", card: factCard, single_use: true });
+        assert.equal(noButton.sent, false);
+        assert.match(noButton.note ?? "", /^Nothing was sent: .*no Action\.Submit or Action\.Execute button/);
+    }
+    assert.equal(posts.length + cards.length + creates.length, 0);
+});
+
+test("U4: a single_use card Teams gives no id for is sent, with a note that it is not single-use", async () => {
+    setTransport({
+        sendText: async () => [],
+        sendCard: async () => [],
+        sendTyping: async () => undefined,
+        updateCard: async () => undefined,
+        createChannelThread: async () => {
+            throw new Error("not used");
+        },
+    });
+    const result = await send({ conversation: "a:1xyz", text: "Leave request", card: formCard, single_use: true });
+    assert.equal(result.sent, true);
+    assert.match(result.note ?? "", /could not be made single-use \(Teams gave no id for it\).*Do not send it again\./);
+    assert.equal(store.getState("a:1xyz").singleUseCards, undefined);
 });

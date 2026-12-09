@@ -48,6 +48,8 @@ export interface Activity {
     name?: string;
     /** Set by the bot, not Teams: the label of the Action.Execute button a message was made from. */
     cardButton?: string;
+    /** Set by the bot, not Teams: the message was made from an Action.Execute invoke, whose presser already got a notice. */
+    viaExecute?: boolean;
     channelData?: {
         tenant?: { id?: string };
         team?: { id?: string; name?: string; aadGroupId?: string };
@@ -196,7 +198,7 @@ export function cardActionText(activity: Activity, cardTitle?: string): string {
 
 /**
  * The message an Action.Execute invoke stands for, so it runs as an ordinary turn: `value` is the button's
- * `data` and `cardButton` its title (or verb). Undefined for any other invoke.
+ * `data`, `cardButton` its title (or verb), and `viaExecute` is set. Undefined for any other invoke.
  */
 export function executeAsMessage(activity: Activity): Activity | undefined {
     if (activity.type !== "invoke" || activity.name !== "adaptiveCard/action") return undefined;
@@ -204,7 +206,7 @@ export function executeAsMessage(activity: Activity): Activity | undefined {
     const data = action.data === undefined ? {} : isPlainObject(action.data) ? action.data : { data: action.data };
     const label = [action.title, action.verb].find((v): v is string => typeof v === "string" && v.trim() !== "");
     const { name: _name, ...rest } = activity;
-    return { ...rest, type: "message", text: undefined, value: data, cardButton: label };
+    return { ...rest, type: "message", text: undefined, value: data, cardButton: label, viaExecute: true };
 }
 
 const QUOTED_TAG = /<quoted\b[^>]*\/?>/gi;
