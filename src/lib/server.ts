@@ -7,7 +7,7 @@ import { resumeGapReads } from "./backfill.js";
 import { type BotConfig, loadConfig, log, missingSettings } from "./config.js";
 import { recordEvent, shortError } from "./events.js";
 import { type CachedCopy, cachedCopy, isCacheable, logCachedCopy } from "./filecache.js";
-import { checkMessageAccess, type ConversationRef, type Credentials, getBotToken, sendText, sendTyping } from "./connector.js";
+import { checkMessageAccess, type ConversationRef, type Credentials, createChannelThread, getBotToken, sendText, sendTyping } from "./connector.js";
 import { bindingKey, findProject, listProjects, pickProject, projectLead } from "./projects.js";
 import type { Binding, ConversationInfo, PendingChange, StoredFile, StoredMessage } from "./store.js";
 import {
@@ -75,6 +75,7 @@ interface BotState {
 export interface Transport {
     sendText: typeof sendText;
     sendTyping: typeof sendTyping;
+    createChannelThread: typeof createChannelThread;
 }
 
 /** Routes outgoing Teams messages elsewhere (tests); undefined restores the real connector. */
@@ -760,7 +761,7 @@ export function reactionEvent(activity: Activity) {
     };
 }
 
-const defaultTransport: Transport = { sendText, sendTyping };
+const defaultTransport: Transport = { sendText, sendTyping, createChannelThread };
 
 function enqueue(conversationId: string, task: () => Promise<void>): void {
     const previous = state.queues.get(conversationId) ?? Promise.resolve();
