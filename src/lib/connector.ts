@@ -270,38 +270,115 @@ async function post(credentials: Credentials, ref: ConversationRef, activity: Re
 }
 
 /**
+ * Posts one part of a message through `send`. Mentions go along when the part names members; when Teams
+ * refuses them as a bad request (HTTP 400, so nothing was posted), the part goes again as plain text.
+ */
+async function postPart<T>(part: string, members: ChannelAccount[], send: (activity: Record<string, unknown>) => Promise<T>): Promise<T> {
+    const plain = { type: "message", text: part, textFormat: "markdown" };
+    const mentioned = applyMentions(part, members);
+    if (!mentioned.entities.length) return send(plain);
+    try {
+        return await send({ ...plain, text: mentioned.text, entities: mentioned.entities });
+    } catch (error) {
+        const status = (error as { status?: number }).status;
+        if (status !== 400) throw error;
+        log("WARN", "Teams refused a message with @mentions; posting it without mentions", error);
+        return send(plain);
+    }
+}
+
+/** The members for @mentions when the text has an `@`; none when it has not, or they cannot be read. */
+async function membersFor(credentials: Credentials, ref: ConversationRef, text: string): Promise<ChannelAccount[]> {
+    if (!text.includes("@")) return [];
+    return getMembers(credentials, ref).catch((error) => {
+        log("WARN", "Could not read the conversation's members for @mentions; posting without mentions", error);
+        return [];
+    });
+}
+
+/**
  * Posts the text (split when long) and answers the ids Teams gave the posted messages. When the text
  * has an `@`, each `@<member's full name>` becomes a real mention; if the members cannot be read, or
  * Teams refuses a part with mentions as a bad request (HTTP 400, so nothing was posted), that part goes as plain text.
  */
 export async function sendText(credentials: Credentials, ref: ConversationRef, text: string): Promise<string[]> {
-    let members: ChannelAccount[] = [];
-    if (text.includes("@")) {
-        members = await getMembers(credentials, ref).catch((error) => {
-            log("WARN", "Could not read the conversation's members for @mentions; posting without mentions", error);
-            return [];
-        });
-    }
+    const members = await membersFor(credentials, ref, text);
+    return postParts(credentials, ref, splitMessage(text), members);
+}
+
+async function postParts(credentials: Credentials, ref: ConversationRef, parts: string[], members: ChannelAccount[]): Promise<string[]> {
     const ids: string[] = [];
-    for (const part of splitMessage(text)) {
-        const plain = { type: "message", text: part, textFormat: "markdown" };
-        const mentioned = applyMentions(part, members);
-        let id: string | undefined;
-        if (mentioned.entities.length) {
-            try {
-                id = await post(credentials, ref, { ...plain, text: mentioned.text, entities: mentioned.entities });
-            } catch (error) {
-                const status = (error as { status?: number }).status;
-                if (status !== 400) throw error;
-                log("WARN", "Teams refused a message with @mentions; posting it without mentions", error);
-                id = await post(credentials, ref, plain);
-            }
-        } else {
-            id = await post(credentials, ref, plain);
-        }
+    for (const part of parts) {
+        const id = await postPart(part, members, (activity) => post(credentials, ref, activity));
         if (id) ids.push(id);
     }
     return ids;
+}
+
+/** Where a new channel thread is started: the channel's Bot Framework address and its `19:…@thread.tacv2` id. */
+export interface ChannelRef {
+    serviceUrl: string;
+    channelId: string;
+}
+
+/**
+ * Starts a new top-level post (a new thread) in a channel with the text, split when long: the first part
+ * creates the thread (`POST /v3/conversations`), the rest are posted into it. `@<member's full name>`
+ * mentions work in every part, as in {@link sendText}. Answers the new thread's conversation key
+ * (`<channel>;messageid=<root>`) and the ids Teams gave the posted messages, the root's first. When a
+ * later part fails, the error carries `createdThread` ({@link CreatedThread}).
+ */
+export async function createChannelThread(
+    credentials: Credentials,
+    channel: ChannelRef,
+    text: string,
+): Promise<{ conversationId: string; activityIds: string[] }> {
+    const base = channel.serviceUrl.replace(/\/$/, "");
+    const members = await membersFor(credentials, { serviceUrl: channel.serviceUrl, conversationId: channel.channelId }, text);
+    const [first, ...rest] = splitMessage(text);
+    const created = await postPart(first, members, async (activity) => {
+        const response = await fetch(`${base}/v3/conversations`, {
+            method: "POST",
+            headers: {
+                Authorization: `Bearer ${await getBotToken(credentials)}`,
+                "Content-Type": "application/json",
+            },
+            body: JSON.stringify({ isGroup: true, channelData: { channel: { id: channel.channelId } }, activity }),
+        });
+        if (!response.ok) {
+            const body = (await response.text().catch(() => "")).slice(0, 300);
+            throw Object.assign(new Error(`Teams rejected the new channel thread: HTTP ${response.status} ${body}`), {
+                status: response.status,
+            });
+        }
+        return (await response.json().catch(() => ({}))) as { id?: string; activityId?: string };
+    });
+    const rootId = created.activityId ?? /;messageid=(\d+)/.exec(created.id ?? "")?.[1];
+    if (!rootId) throw new Error("Teams created the channel thread but answered no id for it");
+    const conversationId = created.id?.includes(";messageid=") ? created.id : `${channel.channelId};messageid=${rootId}`;
+    const ref = { serviceUrl: channel.serviceUrl, conversationId };
+    const activityIds = [rootId];
+    const posted = [first];
+    try {
+        for (const part of rest) {
+            const id = await postPart(part, members, (activity) => post(credentials, ref, activity));
+            if (id) activityIds.push(id);
+            posted.push(part);
+        }
+    } catch (error) {
+        // The thread exists now: the caller must learn its key, or a retry starts a second post.
+        throw Object.assign(error instanceof Error ? error : new Error(String(error)), {
+            createdThread: { conversationId, activityIds, postedText: posted.join("\n") } satisfies CreatedThread,
+        });
+    }
+    return { conversationId, activityIds };
+}
+
+/** On an error thrown by {@link createChannelThread} after the root post was created: the thread and what was posted. */
+export interface CreatedThread {
+    conversationId: string;
+    activityIds: string[];
+    postedText: string;
 }
 
 const MEMBER_PAGE_SIZE = 500;

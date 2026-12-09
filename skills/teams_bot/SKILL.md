@@ -39,13 +39,24 @@ text and files here too.
 - `teams_bot/send` — post a message into ONE conversation without waiting for someone to write first.
   - `conversation` (**required**): chosen by the same rules as for `teams_bot/history`. The bot must have
     received at least one message in that conversation since it started keeping the address to send to.
+    A channel thread is posted in only when named by its exact thread key
+    (`19:…@thread.tacv2;messageid=…`); a channel id or a channel name alone is refused, so a post never
+    lands in an old thread by mistake.
+  - `new_thread: true` (optional, channels only): start a new top-level post in the channel instead, for
+    example one post per daily report. `conversation` then names the channel: its channel id
+    (`19:…@thread.tacv2`), the key of any thread in it, or part of its "team / channel" name; a name
+    matching several channels is refused. The answer's `conversation` is the new thread's key: pass it
+    later to post into that thread. Refused for 1:1 and group chats, and for a channel where the bot has
+    not received a message yet.
   - `text` (**required**): the message, as Markdown. Long text is split into several messages. To
     @mention someone, write `@` and their full display name exactly as Teams shows it
     (`@Lê Thị Mỹ Kim`); a member of the conversation is then notified. Other names stay plain text.
   - Answers `{"sent": true, "conversation", "message_id", "activity_ids"}`; the message is archived as the
-    bot's and shows in `teams_bot/history`. When it refuses (no, unknown or ambiguous conversation, no
-    address yet, empty text) it answers `sent: false` with a `note` and posts nothing. When Teams or the
-    bot's settings fail it, it answers `sent: false` with an `error`.
+    bot's and shows in `teams_bot/history`. When it refuses (no, unknown or ambiguous conversation, a
+    channel named without a thread key, no address yet, empty text) it answers `sent: false` with a
+    `note` and posts nothing. When Teams or the bot's settings fail it, it answers `sent: false` with an
+    `error`. If a new thread was created but a later part of a long text failed, it answers `sent: true`
+    with the new thread's key and a `note`: send the rest to that key, not as another new thread.
 
 ## How to use it
 

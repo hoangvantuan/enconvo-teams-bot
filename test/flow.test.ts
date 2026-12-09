@@ -124,6 +124,9 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
             return [`reply-${sent.length}`];
         },
         sendTyping: async () => undefined,
+        createChannelThread: async () => {
+            throw new Error("not used in flow tests");
+        },
     });
     setDeps({
         recordIncoming: async (_credentials, incoming) => {
@@ -993,6 +996,9 @@ test("a reply Teams refuses still writes the turn event, marked as not delivered
             throw new Error("Teams said 503");
         },
         sendTyping: async () => undefined,
+        createChannelThread: async () => {
+            throw new Error("not used in flow tests");
+        },
     });
     await assert.rejects(h.run(message({ id: "m1", sender: AN, text: "hello", at: at(0) })), /503/);
     const [turn] = h.events();
