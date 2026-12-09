@@ -1,11 +1,11 @@
 import type { IAdaptiveCard } from "@microsoft/teams.cards";
 import { store } from "../lib/agent.js";
-import { cardArchiveText, checkCard } from "../lib/cards.js";
+import { cardArchiveText, checkCard, hasPressAction } from "../lib/cards.js";
 import { type BotConfig, loadConfig, missingSettings } from "../lib/config.js";
 import { recordEvent, shortError } from "../lib/events.js";
 import { getTransport } from "../lib/server.js";
 import type { CreatedThread } from "../lib/connector.js";
-import type { ConversationInfo } from "../lib/store.js";
+import type { ConversationInfo, Kind } from "../lib/store.js";
 import { threadRootId } from "../lib/teams.js";
 import { resolveConversationScope } from "./history.js";
 
@@ -19,6 +19,8 @@ interface SendParams {
     card?: unknown;
     /** Start a new top-level post (a new thread) in the channel `conversation` names, instead of posting in an existing conversation. Channels only. The answer's `conversation` is the new thread's key. */
     new_thread?: boolean;
+    /** With `card`: make the card single-use. The first press of an Action.Submit or Action.Execute button by an allowed person runs one turn; the bot then replaces the card in Teams with the same card without those buttons and a line "Handled by {name} on {date} at {time}". Any later press runs no turn: Action.Submit gets the reply "This card was already used by …", Action.Execute the notice "This card was already used.". The card must have at least one Action.Submit or Action.Execute button. */
+    single_use?: boolean;
 }
 
 /** What `teams_bot/send` answers. */
@@ -62,7 +64,7 @@ export async function sendToConversation(
     const conversations = archive.listConversations();
     const text = typeof params.text === "string" ? params.text : "";
     if (params.new_thread === true) {
-        return startThread(conversations, asked, text, params.card, options, { refuse, event });
+        return startThread(conversations, asked, text, params.card, params.single_use === true, options, { refuse, event });
     }
     const scope = resolveConversationScope(conversations, asked);
     if ("refusal" in scope) {
@@ -85,6 +87,8 @@ export async function sendToConversation(
     const checked = params.card === undefined ? undefined : checkCard(params.card, text);
     if (checked && "note" in checked) return refuse(checked.note, key);
     const card = checked?.card;
+    const singleUseRefusal = singleUseNote(params.single_use === true, card);
+    if (singleUseRefusal) return refuse(singleUseRefusal, key);
     const info = archive.getConversationInfo(key);
     if (!info?.serviceUrl) {
         return refuse(
@@ -105,7 +109,38 @@ export async function sendToConversation(
         return { sent: false, conversation: key, error: message };
     }
     event({ conversation: key, ok: true, parts: activityIds.length });
-    return archivePosted(info, activityIds, text, archive.lastBotName(key), card);
+    const result = archivePosted(info, activityIds, text, archive.lastBotName(key), card);
+    return params.single_use === true ? markSingleUse(result, info.kind) : result;
+}
+
+/** Why `single_use` cannot be honoured (no card, or no button whose press runs a turn); undefined when it can, or was not asked. */
+function singleUseNote(singleUse: boolean, card: IAdaptiveCard | undefined): string | undefined {
+    if (!singleUse) return undefined;
+    if (!card) return 'Nothing was sent: "single_use" needs a "card" with an Action.Submit or Action.Execute button. Pass the card, or leave out "single_use".';
+    if (!hasPressAction(card)) {
+        return 'Nothing was sent: "single_use" was asked for a card with no Action.Submit or Action.Execute button, so nothing on it could be used up. Add such a button, or leave out "single_use".';
+    }
+    return undefined;
+}
+
+/**
+ * Remembers the sent card as single-use in its conversation, so the bot lets only the first allowed press
+ * run a turn (server.ts). The card is already in Teams: when this fails, the answer stays sent: true, with a note.
+ */
+function markSingleUse(result: SendResult, kind: Kind): SendResult {
+    const activityId = result.activity_ids?.[0];
+    if (!result.sent || !result.conversation) return result;
+    const failed = (why: string) => {
+        const note = `The card was posted but could not be made single-use (${why}): every press on it will run a turn. Do not send it again.`;
+        return { ...result, note: result.note ? `${result.note} ${note}` : note };
+    };
+    if (!activityId) return failed("Teams gave no id for it");
+    try {
+        store().updateState(result.conversation, (state) => ({ ...state, singleUseCards: { ...state.singleUseCards, [activityId]: {} } }), kind);
+        return result;
+    } catch (error) {
+        return failed(shortError(error));
+    }
 }
 
 /** Refusal for a channel id or name sent to without `new_thread`: it names the channel, not one thread. */
@@ -199,6 +234,7 @@ async function startThread(
     asked: string | undefined,
     text: string,
     cardParam: unknown,
+    singleUse: boolean,
     options: Options,
     { refuse, event }: { refuse: (note: string, conversation?: string) => SendResult; event: (fields: EventFields) => void },
 ): Promise<SendResult> {
@@ -215,6 +251,8 @@ async function startThread(
     const checked = cardParam === undefined ? undefined : checkCard(cardParam, text);
     if (checked && "note" in checked) return refuse(checked.note, channelId);
     const card = checked?.card;
+    const singleUseRefusal = singleUseNote(singleUse, card);
+    if (singleUseRefusal) return refuse(singleUseRefusal, channelId);
     // listConversations is newest first, so this is the address Teams used last in the channel.
     const serviceUrl = threads.find((c) => c.serviceUrl)?.serviceUrl;
     if (!serviceUrl) {
@@ -256,7 +294,8 @@ async function startThread(
     };
     const archive = store();
     const botName = threads.map((c) => archive.lastBotName(c.key)).find(Boolean);
-    const result = archivePosted(info, created.activityIds, posted, botName, card);
+    const archived = archivePosted(info, created.activityIds, posted, botName, card);
+    const result = singleUse ? markSingleUse(archived, "channel") : archived;
     if (failedRest === undefined) return result;
     const failed =
         `The new post was created, but the rest of the text failed (${failedRest}). Do not start another new thread: ` +
@@ -271,7 +310,9 @@ async function startThread(
  * thread must be named by its exact thread key. With `new_thread: true`, `conversation` names a channel
  * and the route starts a new top-level post there (e.g. one post per daily report); the answer's
  * `conversation` is the new thread's key. With `card` (an Adaptive Card JSON object), the message is that
- * one card, with `text` as its notification preview; a bad or refused card is not sent.
+ * one card, with `text` as its notification preview; a bad or refused card is not sent. With `single_use: true`
+ * (and a card with an Action.Submit or Action.Execute button), only the first allowed press runs a turn and
+ * the card is then replaced in Teams by one without those buttons.
  * Answers `{sent: true, conversation, message_id, activity_ids}`;
  * when it refuses it answers `sent: false` with a `note` and posts nothing, and when Teams fails it
  * answers `sent: false` with an `error`.

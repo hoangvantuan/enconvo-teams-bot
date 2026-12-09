@@ -7,9 +7,10 @@ import { resumeGapReads } from "./backfill.js";
 import { type BotConfig, loadConfig, log, missingSettings } from "./config.js";
 import { recordEvent, shortError } from "./events.js";
 import { type CachedCopy, cachedCopy, isCacheable, logCachedCopy } from "./filecache.js";
-import { checkMessageAccess, type ConversationRef, type Credentials, createChannelThread, getBotToken, sendCard, sendText, sendTyping } from "./connector.js";
+import { cardArchiveText, handledCard } from "./cards.js";
+import { checkMessageAccess, type ConversationRef, type Credentials, createChannelThread, getBotToken, sendCard, sendText, sendTyping, updateCard } from "./connector.js";
 import { bindingKey, findProject, listProjects, pickProject, projectLead } from "./projects.js";
-import type { Binding, ConversationInfo, PendingChange, StoredFile, StoredMessage } from "./store.js";
+import type { Binding, ConversationInfo, PendingChange, SingleUseCard, StoredFile, StoredMessage } from "./store.js";
 import {
     type Activity,
     type BotCommand,
@@ -78,6 +79,7 @@ export interface Transport {
     sendText: typeof sendText;
     sendCard: typeof sendCard;
     sendTyping: typeof sendTyping;
+    updateCard: typeof updateCard;
     createChannelThread: typeof createChannelThread;
 }
 
@@ -399,20 +401,74 @@ function senderId(activity: Activity): string {
 
 const EXECUTE_ACK = "Got it, working on it.";
 const EXECUTE_REFUSED = "This bot does not allow you yet.";
+const EXECUTE_USED = "This card was already used.";
+
+/** The single-use entry of the card a press was made on; undefined for an ordinary card (or when it cannot be read). */
+function singleUseCard(key: string, cardId: string | undefined): SingleUseCard | undefined {
+    if (!cardId) return undefined;
+    try {
+        return store().getState(key).singleUseCards?.[cardId];
+    } catch (error) {
+        log("WARN", "Could not read whether a pressed card is single-use", error);
+        return undefined;
+    }
+}
+
+/** Said to a Submit press on a single-use card that was already used. The time is in UTC: a text message cannot localise it. */
+function usedReply(card: SingleUseCard): string {
+    const at = card.usedAt ? new Date(card.usedAt) : undefined;
+    const when = at && !Number.isNaN(at.getTime()) ? ` on ${at.toISOString().slice(0, 10)} at ${at.toISOString().slice(11, 16)} UTC` : "";
+    return `This card was already used${card.usedBy ? ` by ${card.usedBy}` : ""}${when}.`;
+}
+
+/**
+ * The first allowed press on a single-use card: replaces the card in Teams (for everyone) with the same card
+ * without its Submit/Execute buttons and a "Handled by" line, then keeps that card in the archive. A failure
+ * is only logged: the claim stands and the turn runs.
+ */
+async function replaceUsedCard(credentials: Credentials, serviceUrl: string, key: string, cardId: string, usedBy: string, usedAt: string): Promise<void> {
+    try {
+        const archive = store();
+        const id = archive.findByActivity(cardId, key);
+        const card = id === undefined ? undefined : archive.getRaw(id);
+        if (id === undefined || !card || typeof card !== "object" || (card as { type?: unknown }).type !== "AdaptiveCard") {
+            log("WARN", `Single-use card ${cardId} is not in the archive, so its buttons stay in Teams (later presses still run nothing)`);
+            return;
+        }
+        const sent = card as Parameters<typeof handledCard>[0];
+        const replacement = handledCard(sent, usedBy, new Date(usedAt));
+        // The archive keeps a sent card as its text plus the card's words (cardArchiveText): take the text back.
+        const archived = archive.getMessages([id])[0]?.text ?? "";
+        const words = cardArchiveText("", sent).replace(/^\n/, "");
+        const text = words && archived.endsWith(`\n${words}`) ? archived.slice(0, -words.length - 1) : String(sent.fallbackText ?? archived.split("\n")[0]);
+        await (state.transport ?? defaultTransport).updateCard(credentials, { serviceUrl, conversationId: key }, cardId, text, replacement);
+        // Teams fills in {{DATE()}}/{{TIME()}} per reader; the archive keeps the time readable, in UTC.
+        const readable = cardArchiveText(text, replacement)
+            .replace(/\{\{DATE\((\d{4}-\d\d-\d\d)T[^,)]*,SHORT\)\}\}/g, "$1")
+            .replace(/\{\{TIME\([^T)]*T(\d\d:\d\d)[^)]*\)\}\}/g, "$1 UTC");
+        archive.editMessage(id, readable, replacement, { edited: false });
+        log("INFO", `Single-use card ${cardId} used by ${usedBy}: its buttons were removed in Teams`);
+    } catch (error) {
+        log("WARN", `Could not remove the buttons of used single-use card ${cardId} in Teams (later presses still run nothing)`, error);
+    }
+}
 
 /**
  * What the bot answers an `invoke` in the HTTP response itself. An Action.Execute press (`adaptiveCard/action`)
  * gets a short text message Teams shows on the card, and, from an allowed sender of the bot's tenant, the
- * message to run as an ordinary turn. Any other invoke gets an empty 200 and is ignored.
+ * message to run as an ordinary turn (a used single-use card: "already used", and the message only gets
+ * archived). Any other invoke gets an empty 200 and is ignored.
  */
 export function answerInvoke(config: BotConfig, activity: Activity): { status: number; body?: unknown; message?: Activity } {
     const message = executeAsMessage(activity);
     if (!message) return { status: 200 };
     const allowed = !fromOtherTenant(config, activity) && config.allowedUsers.includes(senderId(activity));
     if (!allowed) log("WARN", `Refused a card button press from ${activity.from?.name ?? "?"} (${senderId(activity)}): other tenant or not in Allowed users`);
+    // A used single-use card gets its own notice; the press is still queued, to be archived (handleMessage runs no turn).
+    const used = allowed && Boolean(singleUseCard(conversationKey(activity), activity.replyToId)?.usedAt);
     return {
         status: 200,
-        body: { statusCode: 200, type: "application/vnd.microsoft.activity.message", value: allowed ? EXECUTE_ACK : EXECUTE_REFUSED },
+        body: { statusCode: 200, type: "application/vnd.microsoft.activity.message", value: !allowed ? EXECUTE_REFUSED : used ? EXECUTE_USED : EXECUTE_ACK },
         message: allowed ? message : undefined,
     };
 }
@@ -467,6 +523,22 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
             await reply(`This bot does not allow you yet. Send this ID to the bot's owner to be added to **Allowed users**:\n\n\`${userId}\``);
         }
         return;
+    }
+
+    // A press on a single-use card: the first allowed one claims it, any later one runs nothing. Read and
+    // claimed with no await between, so of two presses handled together only one can claim.
+    const cardId = isCardAction(activity) ? activity.replyToId : undefined;
+    const singleUse = cardId ? archive.getState(key).singleUseCards?.[cardId] : undefined;
+    if (cardId && singleUse) {
+        if (singleUse.usedAt) {
+            log("INFO", `Ignored a press by ${userName} on single-use card ${cardId}: already used by ${singleUse.usedBy ?? "?"}`);
+            // An Action.Execute presser already got the "already used" notice on the card.
+            if (!activity.viaExecute) await reply(usedReply(singleUse));
+            return;
+        }
+        const usedAt = new Date().toISOString();
+        archive.updateState(key, (current) => ({ ...current, singleUseCards: { ...current.singleUseCards, [cardId]: { usedAt, usedBy: userName } } }), kind);
+        await replaceUsedCard(credentials, activity.serviceUrl!, key, cardId, userName, usedAt);
     }
     if (!text && !files.length && kind === "personal") return;
     // A bare @mention in a group or channel asks the bot to act on the messages before it.
@@ -791,7 +863,7 @@ export function reactionEvent(activity: Activity) {
     };
 }
 
-const defaultTransport: Transport = { sendText, sendCard, sendTyping, createChannelThread };
+const defaultTransport: Transport = { sendText, sendCard, sendTyping, updateCard, createChannelThread };
 
 function enqueue(conversationId: string, task: () => Promise<void>): void {
     const previous = state.queues.get(conversationId) ?? Promise.resolve();

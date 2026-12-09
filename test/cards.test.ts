@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
-import { cardArchiveText, checkCard, MAX_CARD_BYTES } from "../src/lib/cards.ts";
+import { cardArchiveText, checkCard, handledCard, hasPressAction, MAX_CARD_BYTES } from "../src/lib/cards.ts";
 
 const facts = {
     type: "AdaptiveCard",
@@ -111,4 +111,56 @@ test("every card recipe in SKILL.md passes the checks", () => {
         assert.equal(checked.version, "1.5");
         assert.match(cardArchiveText("Recipe", checked as never), /\[Card: /);
     }
+});
+
+// ---- single-use cards (#68) ---------------------------------------------------
+
+const form = {
+    type: "AdaptiveCard",
+    version: "1.5",
+    body: [
+        { type: "TextBlock", text: "Leave request" },
+        { type: "Input.Text", id: "comment" },
+        { type: "ActionSet", actions: [{ type: "Action.Submit", title: "Send", data: { a: 1 } }] },
+        { type: "ActionSet", actions: [{ type: "Action.OpenUrl", title: "Policy", url: "https://example.com" }, { type: "Action.Execute", title: "Ask", verb: "ask" }] },
+        {
+            type: "Container",
+            selectAction: { type: "Action.Submit", data: { tap: true } },
+            items: [{ type: "ColumnSet", columns: [{ type: "Column", selectAction: { type: "Action.OpenUrl", url: "https://example.com" }, items: [{ type: "ActionSet", actions: [{ type: "Action.Execute", verb: "x" }] }] }] }],
+        },
+    ],
+    actions: [
+        { type: "Action.Submit", title: "Approve", data: { decision: "approve" } },
+        { type: "Action.ShowCard", title: "Reject…", card: { type: "AdaptiveCard", body: [{ type: "Input.Text", id: "why" }], actions: [{ type: "Action.Submit", title: "Reject" }] } },
+        { type: "Action.Execute", title: "Later", verb: "later" },
+    ],
+};
+
+test("handledCard drops every Submit and Execute button and tap target, keeps the rest, and says who handled it", () => {
+    const before = JSON.stringify(form);
+    const handled = handledCard(form as never, "Lan", new Date("2026-12-09T10:15:00.000Z")) as unknown as Record<string, unknown>;
+    assert.equal(JSON.stringify(form), before, "the given card is not changed");
+    assert.ok(!JSON.stringify(handled).includes("Action.Submit"), "no Submit left");
+    assert.ok(!JSON.stringify(handled).includes("Action.Execute"), "no Execute left");
+    const body = handled.body as Array<Record<string, unknown>>;
+    assert.deepEqual(body.map((e) => e.type), ["TextBlock", "Input.Text", "ActionSet", "Container", "TextBlock"], "the emptied ActionSet is gone");
+    assert.deepEqual(body[2].actions, [{ type: "Action.OpenUrl", title: "Policy", url: "https://example.com" }]);
+    assert.equal(body[3].selectAction, undefined);
+    assert.deepEqual(body[3].items, [{ type: "ColumnSet", columns: [{ type: "Column", selectAction: { type: "Action.OpenUrl", url: "https://example.com" }, items: [] }] }]);
+    assert.deepEqual(handled.actions, [{ type: "Action.ShowCard", title: "Reject…", card: { type: "AdaptiveCard", body: [{ type: "Input.Text", id: "why" }] } }]);
+    assert.deepEqual(body[4], { type: "TextBlock", text: "Handled by Lan on {{DATE(2026-12-09T10:15:00Z,SHORT)}} at {{TIME(2026-12-09T10:15:00Z)}}", isSubtle: true, wrap: true });
+});
+
+test("handledCard leaves no empty actions list and adds a body when the card had none", () => {
+    const handled = handledCard({ type: "AdaptiveCard", version: "1.5", actions: [{ type: "Action.Submit", title: "OK" }] } as never, "An", new Date("2026-12-09T10:15:00Z")) as unknown as Record<string, unknown>;
+    assert.equal(handled.actions, undefined);
+    assert.equal((handled.body as unknown[]).length, 1);
+});
+
+test("hasPressAction finds a Submit or Execute button anywhere, and nothing else counts", () => {
+    assert.equal(hasPressAction(form), true);
+    assert.equal(hasPressAction({ type: "AdaptiveCard", body: [{ type: "Container", items: [{ type: "ActionSet", actions: [{ type: "Action.Execute", verb: "x" }] }] }] }), true);
+    assert.equal(hasPressAction({ type: "AdaptiveCard", body: [{ type: "Container", selectAction: { type: "Action.Submit" }, items: [] }] }), true);
+    assert.equal(hasPressAction(facts), false);
+    assert.equal(hasPressAction({ type: "AdaptiveCard", actions: [{ type: "Action.OpenUrl", url: "https://example.com" }] }), false);
 });

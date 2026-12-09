@@ -52,6 +52,17 @@ export interface ConversationState {
      * to be told on the next turn that continues the saved agent chat. One entry per message.
      */
     pendingChanges?: PendingChange[];
+    /**
+     * Cards the bot sent with `single_use`, by Teams activity id: unused (`{}`), or who used one and when
+     * (ISO). The first allowed press claims a card; later presses run no turn.
+     */
+    singleUseCards?: Record<string, SingleUseCard>;
+}
+
+/** A single-use card: who pressed it first, and when (ISO); both unset while it is unused. */
+export interface SingleUseCard {
+    usedAt?: string;
+    usedBy?: string;
 }
 
 /** A change made in Teams to a message the agent had already been given. */
@@ -488,6 +499,17 @@ export class Store {
                 : this.db.prepare("SELECT id FROM messages WHERE activity_id = ? ORDER BY id DESC").get(activityId)
         ) as Row | undefined;
         return row ? Number(row.id) : undefined;
+    }
+
+    /** The raw payload kept with a message (the activity, or the card the bot sent); undefined when none. */
+    getRaw(id: number): unknown {
+        const row = this.db.prepare("SELECT raw FROM messages WHERE id = ?").get(id) as Row | undefined;
+        if (!row || row.raw === null || row.raw === undefined) return undefined;
+        try {
+            return JSON.parse(String(row.raw));
+        } catch {
+            return undefined;
+        }
     }
 
     /**
