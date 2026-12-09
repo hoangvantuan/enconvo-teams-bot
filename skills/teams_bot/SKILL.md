@@ -88,9 +88,27 @@ again. Nothing falls back to text. The archive keeps `text` plus the card's word
 
 Card text supports only **bold**, _italic_, lists and `[links](https://…)`: no headings, tables, images
 or code in Markdown; use the elements below instead. `@mentions` are not turned into real mentions in a
-card. Button presses: `Action.OpenUrl`, `Action.ShowCard` and `Action.ToggleVisibility` work.
-`Action.Submit` and `Action.Execute` presses are not handled yet (support comes in a later version):
-the inputs do not reach an agent as an answer, so do not rely on `Action.Submit` or `Action.Execute` for now.
+card. All buttons work: `Action.OpenUrl`, `Action.ShowCard` and `Action.ToggleVisibility` act in Teams;
+`Action.Submit` and `Action.Execute` send the press back to the bot.
+
+**Button presses.** A press of `Action.Submit` or `Action.Execute` counts as a message from the person who
+pressed, addressed to the bot (no @mention needed, in any chat; Allowed users still apply). It is archived
+and handed to the conversation's agent as this text:
+
+```
+[Card button: "Approve" on the card "Daily report 2026-12-09"]
+decision: approve
+comment: looks good
+```
+
+- One `key: value` line per input `id` and per key of the button's `data`; `(no values)` when there are none.
+- The button's label appears for `Action.Execute` (its `title`, else its `verb`); Teams does not say which
+  `Action.Submit` button was pressed, so give each button `data` that tells them apart, e.g.
+  `{"action": "approve"}`, and give every input an `id`.
+- The card is named by the first line of the archived message it was pressed on (for a card you sent, your
+  `text`); the part is left out when the archive does not hold it.
+- `Action.Execute` needs card `version` `"1.5"` or higher. The person who pressed sees a short notice "Got it,
+  working on it." at once; the agent's answer follows as a normal message. The card itself is not changed.
 
 Recipes (each passes the route's checks; copy one and change the content):
 
@@ -161,8 +179,8 @@ List with links:
 }
 ```
 
-Form with inputs and a Submit button (the card shows, but presses are not handled yet, so do not rely on
-the answer for now; see above):
+Form with inputs and a Submit button (a press reaches the agent as `form: standup`, `done: …`, `mood: …`;
+see Button presses above):
 
 ```json
 {
