@@ -47,7 +47,8 @@ text and files here too.
     (`19:…@thread.tacv2`), the key of any thread in it, or part of its "team / channel" name; a name
     matching several channels is refused. The answer's `conversation` is the new thread's key: pass it
     later to post into that thread. Refused for 1:1 and group chats, and for a channel where the bot has
-    not received a message yet.
+    not received a message yet. A bot's post cannot have a Teams subject line; for a title, start the
+    text with a bold line (`**Daily cost report 2026-12-09**`).
   - `text` (**required**): the message, as Markdown. Long text is split into several messages. To
     @mention someone, write `@` and their full display name exactly as Teams shows it
     (`@Lê Thị Mỹ Kim`); a member of the conversation is then notified. Other names stay plain text.
