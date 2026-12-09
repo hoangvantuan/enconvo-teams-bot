@@ -33,6 +33,7 @@ let dir: string;
 let store: Store;
 let eventsFile: string;
 let posts: Array<{ ref: ConversationRef; text: string }>;
+let creates: Array<{ ref: { serviceUrl: string; channelId: string }; text: string }>;
 let failWith: Error | undefined;
 
 beforeEach(() => {
@@ -40,6 +41,7 @@ beforeEach(() => {
     store = new Store(path.join(dir, "teams.db"));
     eventsFile = path.join(dir, "events.jsonl");
     posts = [];
+    creates = [];
     failWith = undefined;
     setEventsFile(eventsFile);
     setStoreProvider(() => store);
@@ -50,6 +52,12 @@ beforeEach(() => {
             return [`17330000000${posts.length}`];
         },
         sendTyping: async () => undefined,
+        createChannelThread: async (_credentials, ref, text) => {
+            if (failWith) throw failWith;
+            creates.push({ ref, text });
+            const id = `17340000000${creates.length}`;
+            return { conversationId: `${ref.channelId};messageid=${id}`, activityIds: [id] };
+        },
     });
     for (const info of [personal, orion, atlas, graphOnly, thread]) {
         store.addMessage({ conversation: info, activityId: `in-${info.key}`, senderName: "An", text: "hello bot" });
@@ -227,4 +235,238 @@ test("conversationInfo drops a serviceUrl that is not a Bot Connector host", () 
         conversationInfo({ serviceUrl: "https://emea.botframework.com/", conversation: { id: "a:1", conversationType: "personal" } }).serviceUrl,
         "https://emea.botframework.com/",
     );
+});
+
+// ---- new_thread: a new top-level post in a channel (#53) -------------------------------------------
+
+/** A second thread of the same channel, archived only from Graph: no serviceUrl. */
+const olderThread: ConversationInfo = {
+    key: "19:chan@thread.tacv2;messageid=1690000000000",
+    kind: "channel",
+    name: "SOLUTION / sol-general",
+    chatId: "19:chan@thread.tacv2",
+    teamGroupId: "group-1",
+    threadRootId: "1690000000000",
+};
+const devThread: ConversationInfo = {
+    key: "19:dev@thread.tacv2;messageid=1700000000009",
+    kind: "channel",
+    name: "SOLUTION / sol-dev",
+    chatId: "19:dev@thread.tacv2",
+    threadRootId: "1700000000009",
+    serviceUrl: SERVICE_URL,
+};
+const quietThread: ConversationInfo = {
+    key: "19:quiet@thread.tacv2;messageid=1700000000005",
+    kind: "channel",
+    name: "SOLUTION / sol-quiet",
+    chatId: "19:quiet@thread.tacv2",
+    threadRootId: "1700000000005",
+};
+
+test("N1: new_thread with a channel ID creates a top-level post and archives the new thread", async () => {
+    store.addMessage({ conversation: olderThread, activityId: "graph-old", senderName: "An", text: "old", createdAt: "2026-01-01T00:00:00Z" });
+    store.addMessage({ conversation: thread, activityId: "bot-t", senderName: "Orion Bot", fromBot: true, text: "earlier reply" });
+    const result = await send({ conversation: "19:chan@thread.tacv2", text: "Daily report", new_thread: true });
+    assert.equal(result.sent, true);
+    assert.equal(creates.length, 1);
+    assert.deepEqual(creates[0].ref, { serviceUrl: SERVICE_URL, channelId: "19:chan@thread.tacv2" });
+    assert.equal(creates[0].text, "Daily report");
+    assert.equal(posts.length, 0);
+    assert.equal(result.conversation, "19:chan@thread.tacv2;messageid=173400000001");
+    assert.deepEqual(result.activity_ids, ["173400000001"]);
+    const info = store.getConversationInfo(result.conversation!);
+    assert.equal(info?.kind, "channel");
+    assert.equal(info?.name, "SOLUTION / sol-general");
+    assert.equal(info?.chatId, "19:chan@thread.tacv2");
+    assert.equal(info?.teamGroupId, "group-1");
+    assert.equal(info?.threadRootId, "173400000001");
+    assert.equal(info?.serviceUrl, SERVICE_URL);
+    const archived = store.getMessages([result.message_id!])[0];
+    assert.equal(archived.conversationKey, result.conversation);
+    assert.equal(archived.fromBot, true);
+    assert.equal(archived.senderName, "Orion Bot");
+    assert.equal(archived.text, "Daily report");
+    assert.match(archived.link ?? "", /parentMessageId=173400000001/);
+    const [event] = events().filter((e) => e.type === "send");
+    assert.equal(event.ok, true);
+    assert.equal(event.conversation, result.conversation);
+    assert.equal(event.parts, 1);
+});
+
+test("N1: a reply Teams delivers in the new thread lands in the same archived conversation", async () => {
+    const result = await send({ conversation: "19:chan@thread.tacv2", text: "Daily report", new_thread: true });
+    const reply = conversationInfo({
+        serviceUrl: SERVICE_URL,
+        conversation: { id: result.conversation!, conversationType: "channel" },
+        channelData: { channel: { id: "19:chan@thread.tacv2" } },
+    });
+    assert.equal(reply.key, result.conversation);
+    assert.equal(reply.threadRootId, store.getConversationInfo(result.conversation!)?.threadRootId);
+    store.addMessage({ conversation: reply, activityId: "173400000099", senderName: "An", text: "thanks" });
+    assert.equal(store.countMessages(result.conversation!), 2);
+    assert.equal(store.getConversationInfo(result.conversation!)?.name, "SOLUTION / sol-general");
+});
+
+test("N2: two new_thread sends give two separate threads, both listed with the channel name", async () => {
+    const first = await send({ conversation: "19:chan@thread.tacv2", text: "Report 1", new_thread: true });
+    const second = await send({ conversation: "19:chan@thread.tacv2", text: "Report 2", new_thread: true });
+    assert.equal(creates.length, 2);
+    assert.notEqual(first.conversation, second.conversation);
+    const listed = store.listConversations();
+    for (const key of [first.conversation, second.conversation]) {
+        const found = listed.find((c) => c.key === key);
+        assert.ok(found, `${key} is listed`);
+        assert.equal(found.name, "SOLUTION / sol-general");
+        assert.equal(found.kind, "channel");
+    }
+});
+
+test("N3: a thread key or a channel name with new_thread resolves to that thread's channel", async () => {
+    store.addMessage({ conversation: olderThread, activityId: "graph-old", senderName: "An", text: "old" });
+    for (const conversation of [thread.key, olderThread.key, "sol-general", "SOLUTION / SOL-GENERAL"]) {
+        creates = [];
+        const result = await send({ conversation, text: "Report", new_thread: true });
+        assert.equal(result.sent, true, conversation);
+        assert.equal(creates[0].ref.channelId, "19:chan@thread.tacv2", conversation);
+    }
+});
+
+test("N3: a name matching several channels is refused and lists them", async () => {
+    store.addMessage({ conversation: devThread, activityId: "in-dev", senderName: "An", text: "hi" });
+    const result = await send({ conversation: "SOLUTION", text: "Report", new_thread: true });
+    assert.equal(result.sent, false);
+    assert.match(result.note ?? "", /^Nothing was sent/);
+    assert.match(result.note ?? "", /19:chan@thread\.tacv2/);
+    assert.match(result.note ?? "", /19:dev@thread\.tacv2/);
+    assert.equal(creates.length, 0);
+});
+
+test("N4: long text goes to the transport whole; the connector splits it", async () => {
+    const text = `${"a".repeat(15000)}\n${"b".repeat(15000)}`;
+    const result = await send({ conversation: "19:chan@thread.tacv2", text, new_thread: true });
+    assert.equal(result.sent, true);
+    assert.equal(creates[0].text, text);
+    assert.equal(store.getMessages([result.message_id!])[0].text, text);
+});
+
+test("N5: new_thread on a personal or group chat is refused", async () => {
+    for (const conversation of [personal.key, orion.key, "Orion"]) {
+        const result = await send({ conversation, text: "Report", new_thread: true });
+        assert.equal(result.sent, false, conversation);
+        assert.match(result.note ?? "", /^Nothing was sent/);
+        assert.match(result.note ?? "", /new_thread.*channel/);
+    }
+    assert.equal(creates.length + posts.length, 0);
+});
+
+test("N5: new_thread without a conversation, or with an unknown one, is refused", async () => {
+    for (const conversation of [undefined, " ", "Nowhere"]) {
+        const result = await send({ conversation, text: "Report", new_thread: true });
+        assert.equal(result.sent, false);
+        assert.match(result.note ?? "", /^Nothing was sent/);
+    }
+    assert.equal(creates.length, 0);
+});
+
+test("N6: a channel with no archived serviceUrl is refused and nothing is posted", async () => {
+    store.addMessage({ conversation: quietThread, activityId: "graph-q", senderName: "An", text: "old" });
+    const result = await send({ conversation: "19:quiet@thread.tacv2", text: "Report", new_thread: true });
+    assert.equal(result.sent, false);
+    assert.match(result.note ?? "", /^Nothing was sent/);
+    assert.match(result.note ?? "", /receive/);
+    assert.equal(creates.length, 0);
+});
+
+test("new_thread with empty text is refused", async () => {
+    const result = await send({ conversation: "19:chan@thread.tacv2", text: " ", new_thread: true });
+    assert.equal(result.sent, false);
+    assert.match(result.note ?? "", /text/);
+    assert.equal(creates.length, 0);
+});
+
+test("B1: a bare channel ID without new_thread is refused instead of posting into an old thread", async () => {
+    const result = await send({ conversation: "19:chan@thread.tacv2", text: "Report" });
+    assert.equal(result.sent, false);
+    assert.match(result.note ?? "", /^Nothing was sent/);
+    assert.match(result.note ?? "", /thread key/);
+    assert.match(result.note ?? "", /new_thread/);
+    assert.equal(posts.length + creates.length, 0);
+    const [event] = events().filter((e) => e.type === "send");
+    assert.equal(event.refused, true);
+});
+
+test("B2: a channel name without new_thread is refused", async () => {
+    const result = await send({ conversation: "SOLUTION / sol-general", text: "Report" });
+    assert.equal(result.sent, false);
+    assert.match(result.note ?? "", /new_thread/);
+    assert.match(result.note ?? "", new RegExp(thread.key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.equal(posts.length + creates.length, 0);
+});
+
+test("B3: an exact thread key without new_thread posts into that thread", async () => {
+    const result = await send({ conversation: thread.key, text: "Thread reminder" });
+    assert.equal(result.sent, true);
+    assert.equal(posts[0].ref.conversationId, thread.key);
+    assert.equal(creates.length, 0);
+});
+
+test("E1: Teams failing the create answers an error, archives nothing and writes an error event", async () => {
+    failWith = new Error("Teams rejected the new thread: HTTP 403 Forbidden");
+    const before = store.listConversations().length;
+    const result = await send({ conversation: "19:chan@thread.tacv2", text: "Report", new_thread: true });
+    assert.equal(result.sent, false);
+    assert.match(result.error ?? "", /HTTP 403/);
+    assert.equal(store.listConversations().length, before);
+    const [event] = events().filter((e) => e.type === "send");
+    assert.equal(event.ok, false);
+    assert.match(String(event.error), /HTTP 403/);
+});
+
+test("B1/B2: a channel ID or name matching two archived threads is refused with the new_thread note", async () => {
+    store.addMessage({ conversation: olderThread, activityId: "graph-old", senderName: "An", text: "old" });
+    for (const conversation of ["19:chan@thread.tacv2", "sol-general"]) {
+        const result = await send({ conversation, text: "Report" });
+        assert.equal(result.sent, false, conversation);
+        assert.match(result.note ?? "", /^Nothing was sent/);
+        assert.match(result.note ?? "", /names a channel/);
+        assert.match(result.note ?? "", /new_thread/);
+        assert.ok(result.note?.includes(thread.key) && result.note.includes(olderThread.key), conversation);
+    }
+    assert.equal(posts.length + creates.length, 0);
+});
+
+test("B1: after a new_thread send, the bare channel ID still gets the new_thread note", async () => {
+    await send({ conversation: "19:chan@thread.tacv2", text: "Report 1", new_thread: true });
+    const result = await send({ conversation: "19:chan@thread.tacv2", text: "Report 2" });
+    assert.equal(result.sent, false);
+    assert.match(result.note ?? "", /new_thread/);
+    assert.equal(posts.length, 0);
+});
+
+test("E1: a later part failing after the post was created archives the new thread and answers its key", async () => {
+    setTransport({
+        sendText: async () => [],
+        sendTyping: async () => undefined,
+        createChannelThread: async () => {
+            throw Object.assign(new Error("Teams rejected the message activity: HTTP 503 busy"), {
+                createdThread: { conversationId: "19:chan@thread.tacv2;messageid=1735", activityIds: ["1735"], postedText: "part one" },
+            });
+        },
+    });
+    const result = await send({ conversation: "19:chan@thread.tacv2", text: "part one\npart two", new_thread: true });
+    assert.equal(result.sent, true);
+    assert.equal(result.conversation, "19:chan@thread.tacv2;messageid=1735");
+    assert.deepEqual(result.activity_ids, ["1735"]);
+    assert.match(result.note ?? "", /created.*rest of the text failed.*HTTP 503/);
+    assert.match(result.note ?? "", /Do not start another new thread/);
+    assert.ok(result.note?.includes('"conversation": "19:chan@thread.tacv2;messageid=1735"'));
+    const archived = store.getMessages([result.message_id!])[0];
+    assert.equal(archived.conversationKey, result.conversation);
+    assert.equal(archived.text, "part one");
+    assert.equal(store.getConversationInfo(result.conversation!)?.threadRootId, "1735");
+    const [event] = events().filter((e) => e.type === "send");
+    assert.equal(event.ok, true);
+    assert.equal(event.conversation, result.conversation);
+    assert.match(String(event.error), /HTTP 503/);
 });

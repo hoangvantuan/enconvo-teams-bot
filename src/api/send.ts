@@ -2,20 +2,25 @@ import { store } from "../lib/agent.js";
 import { type BotConfig, loadConfig, missingSettings } from "../lib/config.js";
 import { recordEvent, shortError } from "../lib/events.js";
 import { getTransport } from "../lib/server.js";
+import type { CreatedThread } from "../lib/connector.js";
+import type { ConversationInfo } from "../lib/store.js";
+import { threadRootId } from "../lib/teams.js";
 import { resolveConversationScope } from "./history.js";
 
 /** Parameters for posting into one archived Teams conversation. */
 interface SendParams {
-    /** **Required.** The one conversation to post in: the key the bot gave in your instructions (or a key from `teams_bot/conversations`), its chat id, or part of a group or "team / channel" name. It has to name exactly one archived conversation in which the bot has received a message. */
+    /** **Required.** The one conversation to post in: the key the bot gave in your instructions (or a key from `teams_bot/conversations`), its chat id, or part of a group or "team / channel" name. It has to name exactly one archived conversation in which the bot has received a message. A channel thread is posted in only when named by its exact thread key (`19:…@thread.tacv2;messageid=…`). With `new_thread`, it names a channel instead: its channel id (`19:…@thread.tacv2`), the key of any thread in it, or part of its "team / channel" name. */
     conversation?: string;
     /** **Required.** The message to post, as Markdown. Long text is split into several messages. */
     text?: string;
+    /** Start a new top-level post (a new thread) in the channel `conversation` names, instead of posting in an existing conversation. Channels only. The answer's `conversation` is the new thread's key. */
+    new_thread?: boolean;
 }
 
 /** What `teams_bot/send` answers. */
 export interface SendResult {
     sent: boolean;
-    /** The key of the conversation posted in. */
+    /** The key of the conversation posted in; with `new_thread`, the key of the new thread. */
     conversation?: string;
     /** Archive id of the posted message, as `teams_bot/history` shows it. */
     message_id?: number;
@@ -38,10 +43,10 @@ export const NO_SEND_CONVERSATION =
  */
 export async function sendToConversation(
     params: SendParams,
-    options: { loadConfig?: () => Promise<BotConfig> } = {},
+    options: Options = {},
 ): Promise<SendResult> {
     const startedAt = Date.now();
-    const event = (fields: { conversation?: string; ok: boolean; refused?: boolean; error?: string; parts: number }) =>
+    const event = (fields: EventFields) =>
         recordEvent(() => ({ type: "send", ...fields, ms_total: Date.now() - startedAt }));
     const refuse = (note: string, conversation?: string): SendResult => {
         event({ conversation, ok: false, refused: true, parts: 0 });
@@ -50,13 +55,29 @@ export async function sendToConversation(
 
     const archive = store();
     const asked = typeof params.conversation === "string" ? params.conversation : undefined;
-    const scope = resolveConversationScope(archive.listConversations(), asked);
+    const conversations = archive.listConversations();
+    const text = typeof params.text === "string" ? params.text : "";
+    if (params.new_thread === true) {
+        return startThread(conversations, asked, text, options, { refuse, event });
+    }
+    const scope = resolveConversationScope(conversations, asked);
     if ("refusal" in scope) {
+        // A busy channel has several threads, so its id or name matches them all; say what to do (#53).
+        const wanted = asked?.trim();
+        const lower = wanted?.toLowerCase();
+        const threads = wanted
+            ? conversations.filter((c) => c.kind === "channel" && (c.chatId === wanted || (lower && c.name?.toLowerCase().includes(lower))))
+            : [];
+        if (threads.length) return refuse(channelNote(wanted as string, threads.map((c) => c.key)));
         return refuse(asked?.trim() ? scope.refusal.replace(/^Nothing was searched/, "Nothing was sent") : NO_SEND_CONVERSATION);
     }
     const key = scope.key;
-    const text = typeof params.text === "string" ? params.text : "";
-    if (!text.trim()) return refuse('Nothing was sent: "text" is empty. Pass the message to post as "text".', key);
+    // A channel ID or name also matches the channel's old threads; posting into one of them would look
+    // like a new post to the caller (#53). Only the exact thread key names a thread.
+    if (conversations.find((c) => c.key === key)?.kind === "channel" && key !== asked?.trim()) {
+        return refuse(channelNote(asked?.trim() ?? "", [key]));
+    }
+    if (!text.trim()) return refuse(EMPTY_TEXT, key);
     const info = archive.getConversationInfo(key);
     if (!info?.serviceUrl) {
         return refuse(
@@ -68,10 +89,7 @@ export async function sendToConversation(
 
     let activityIds: string[];
     try {
-        const config = await (options.loadConfig ?? loadConfig)();
-        const missing = missingSettings(config);
-        if (missing.length) throw new Error(`The bot is not configured: set ${missing.join(" and ")} in the Teams Bot settings.`);
-        const credentials = { appId: config.appId, appPassword: config.appPassword, tenantId: config.tenantId };
+        const credentials = await credentialsFrom(options);
         activityIds = await getTransport().sendText(credentials, { serviceUrl: info.serviceUrl, conversationId: key }, text);
     } catch (error) {
         const message = shortError(error);
@@ -79,22 +97,51 @@ export async function sendToConversation(
         return { sent: false, conversation: key, error: message };
     }
     event({ conversation: key, ok: true, parts: activityIds.length });
-    // Archived like a reply in a turn (archive.ts recordReply), but through store() so tests use their own
-    // archive, and with the id answered so the agent can cite it. The message is already in Teams, so a
-    // failed write still answers sent: true, or the caller might post it again.
+    return archivePosted(info, activityIds, text, archive.lastBotName(key));
+}
+
+/** Refusal for a channel id or name sent to without `new_thread`: it names the channel, not one thread. */
+function channelNote(asked: string, keys: string[]): string {
+    const threads = keys.length === 1 ? `the existing thread ${keys[0]}` : `one of its existing threads (${keys.join(", ")})`;
+    return (
+        `Nothing was sent: "${asked}" names a channel, not one thread in it. To post into ${threads}, pass that thread key as "conversation"; ` +
+        'to start a new post in the channel, pass "new_thread": true.'
+    );
+}
+
+const EMPTY_TEXT = 'Nothing was sent: "text" is empty. Pass the message to post as "text".';
+
+type Options = { loadConfig?: () => Promise<BotConfig> };
+type Archived = ConversationInfo & { messages: number; lastMessageAt?: string };
+type EventFields = { conversation?: string; ok: boolean; refused?: boolean; error?: string; parts: number };
+
+/** The bot's credentials from the settings; throws when App ID or Secret is missing. */
+async function credentialsFrom(options: Options) {
+    const config = await (options.loadConfig ?? loadConfig)();
+    const missing = missingSettings(config);
+    if (missing.length) throw new Error(`The bot is not configured: set ${missing.join(" and ")} in the Teams Bot settings.`);
+    return { appId: config.appId, appPassword: config.appPassword, tenantId: config.tenantId };
+}
+
+/**
+ * Archives a posted message like a reply in a turn (archive.ts recordReply), but through store() so tests
+ * use their own archive, and with the id answered so the agent can cite it. The message is already in
+ * Teams, so a failed write still answers sent: true, or the caller might post it again.
+ */
+function archivePosted(info: ConversationInfo, activityIds: string[], text: string, botName: string | undefined): SendResult {
     try {
-        const messageId = archive.addMessage({
+        const messageId = store().addMessage({
             conversation: info,
             activityId: activityIds[0],
-            senderName: archive.lastBotName(key) ?? "Bot",
+            senderName: botName ?? "Bot",
             fromBot: true,
             text,
         });
-        return { sent: true, conversation: key, message_id: messageId, activity_ids: activityIds };
+        return { sent: true, conversation: info.key, message_id: messageId, activity_ids: activityIds };
     } catch (error) {
         return {
             sent: true,
-            conversation: key,
+            conversation: info.key,
             activity_ids: activityIds,
             note: `The message was posted in Teams but not archived (${shortError(error)}); it will not show in teams_bot/history. Do not send it again.`,
         };
@@ -102,11 +149,116 @@ export async function sendToConversation(
 }
 
 /**
+ * The one channel `asked` names, among archived channel threads: a thread key, else a channel id, else
+ * part of a "team / channel" name. Answers the channel id with its threads (newest first), or why none.
+ */
+function resolveChannel(conversations: Archived[], asked: string): { channelId: string; threads: Archived[] } | { refusal: string } {
+    const threads = conversations.filter((c) => c.kind === "channel" && c.chatId);
+    const wanted = asked.toLowerCase();
+    const byKey = threads.filter((c) => c.key === asked);
+    const byId = byKey.length ? byKey : threads.filter((c) => c.chatId === asked);
+    const matches = byId.length ? byId : threads.filter((c) => c.name?.toLowerCase().includes(wanted));
+    const channelIds = [...new Set(matches.map((c) => c.chatId as string))];
+    if (channelIds.length === 1) return { channelId: channelIds[0], threads: threads.filter((c) => c.chatId === channelIds[0]) };
+    if (channelIds.length > 1) {
+        const listed = channelIds.map((id) => {
+            const name = matches.find((c) => c.chatId === id && c.name)?.name;
+            return name ? `${name} (${id})` : id;
+        });
+        return {
+            refusal: `Nothing was sent: "${asked}" matches ${channelIds.length} channels: ${listed.join(", ")}. Pass one of those channel ids as "conversation".`,
+        };
+    }
+    const scope = resolveConversationScope(conversations, asked);
+    if ("key" in scope) {
+        return {
+            refusal: `Nothing was sent: "new_thread" is for channels only, and "${asked}" is a ${conversations.find((c) => c.key === scope.key)?.kind === "personal" ? "1:1" : "group"} chat, which has no threads. Leave out "new_thread" to post in it.`,
+        };
+    }
+    return {
+        refusal: `Nothing was sent: no archived channel matches "${asked}". Pass a channel id (19:…@thread.tacv2), a thread key from teams_bot/conversations, or part of the "team / channel" name.`,
+    };
+}
+
+/**
+ * Starts a new top-level post in the channel `asked` names and archives it as a new channel thread, so
+ * `teams_bot/history`, its Teams links and the replies Teams delivers in it treat it like any thread.
+ */
+async function startThread(
+    conversations: Archived[],
+    asked: string | undefined,
+    text: string,
+    options: Options,
+    { refuse, event }: { refuse: (note: string, conversation?: string) => SendResult; event: (fields: EventFields) => void },
+): Promise<SendResult> {
+    const wanted = asked?.trim();
+    if (!wanted) {
+        return refuse(
+            'Nothing was sent: pass "conversation" with the channel to start a new post in: its channel id (19:…@thread.tacv2), a thread key from teams_bot/conversations, or part of its "team / channel" name.',
+        );
+    }
+    const channel = resolveChannel(conversations, wanted);
+    if ("refusal" in channel) return refuse(channel.refusal);
+    const { channelId, threads } = channel;
+    if (!text.trim()) return refuse(EMPTY_TEXT, channelId);
+    // listConversations is newest first, so this is the address Teams used last in the channel.
+    const serviceUrl = threads.find((c) => c.serviceUrl)?.serviceUrl;
+    if (!serviceUrl) {
+        return refuse(
+            "Nothing was sent: the bot has not received a message in this channel since it started keeping the address to send to. " +
+                "Someone has to write in it (or @mention the bot there) first; after that, new posts work.",
+            channelId,
+        );
+    }
+
+    let created: { conversationId: string; activityIds: string[] };
+    let posted = text;
+    let failedRest: string | undefined;
+    try {
+        const credentials = await credentialsFrom(options);
+        created = await getTransport().createChannelThread(credentials, { serviceUrl, channelId }, text);
+    } catch (error) {
+        const message = shortError(error);
+        const partial = (error as { createdThread?: CreatedThread }).createdThread;
+        if (!partial) {
+            event({ conversation: channelId, ok: false, error: message, parts: 0 });
+            return { sent: false, conversation: channelId, error: message };
+        }
+        // The post exists in Teams: archive it and answer its key, so a retry does not start another post.
+        created = partial;
+        posted = partial.postedText;
+        failedRest = message;
+    }
+    const key = created.conversationId;
+    event({ conversation: key, ok: true, error: failedRest, parts: created.activityIds.length });
+    const info: ConversationInfo = {
+        key,
+        kind: "channel",
+        name: threads.find((c) => c.name)?.name,
+        chatId: channelId,
+        teamGroupId: threads.find((c) => c.teamGroupId)?.teamGroupId,
+        threadRootId: threadRootId(key) ?? created.activityIds[0],
+        serviceUrl,
+    };
+    const archive = store();
+    const botName = threads.map((c) => archive.lastBotName(c.key)).find(Boolean);
+    const result = archivePosted(info, created.activityIds, posted, botName);
+    if (failedRest === undefined) return result;
+    const failed =
+        `The new post was created, but the rest of the text failed (${failedRest}). Do not start another new thread: ` +
+        `send the rest with "conversation": "${key}" and without "new_thread".`;
+    return { ...result, note: result.note ? `${failed} ${result.note}` : failed };
+}
+
+/**
  * Posts a message into ONE Microsoft Teams conversation the bot is already in, without waiting for
  * someone to write first: for reminders and follow-ups, typically called by an Enconvo scheduled task
- * (`cron`). The conversation must be archived and must have sent the bot at least one message. Answers
- * `{sent: true, conversation, message_id, activity_ids}`; when it refuses it answers `sent: false` with a
- * `note` and posts nothing, and when Teams fails it answers `sent: false` with an `error`.
+ * (`cron`). The conversation must be archived and must have sent the bot at least one message; a channel
+ * thread must be named by its exact thread key. With `new_thread: true`, `conversation` names a channel
+ * and the route starts a new top-level post there (e.g. one post per daily report); the answer's
+ * `conversation` is the new thread's key. Answers `{sent: true, conversation, message_id, activity_ids}`;
+ * when it refuses it answers `sent: false` with a `note` and posts nothing, and when Teams fails it
+ * answers `sent: false` with an `error`.
  * @param {Request} request - Body is {@link SendParams}
  */
 export default async function main(request: Request) {

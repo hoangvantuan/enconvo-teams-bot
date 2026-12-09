@@ -63,7 +63,7 @@ curl -X POST http://localhost:54535/api/teams_bot/send -H 'Content-Type: applica
   -d '{"conversation":"a:1xyz","text":"Reminder: send the Orion report today."}'
 ```
 
-`send` picks `conversation` with the same rules as `history` and posts to the `serviceUrl` kept from the newest message Teams delivered in that conversation (`POST /v3/conversations/{key}/activities`, not a reply). It answers `{sent: true, conversation, message_id, activity_ids}`; a refusal answers `sent: false` with a `note` and posts nothing, and a failure in Teams or missing App ID/Secret answers `sent: false` with an `error`.
+`send` picks `conversation` with the same rules as `history` and posts to the `serviceUrl` kept from the newest message Teams delivered in that conversation (`POST /v3/conversations/{key}/activities`, not a reply). A channel thread must be named by its exact thread key; with `new_thread: true`, `conversation` names a channel and the route starts a new top-level post there (`POST /v3/conversations`) and answers the new thread's key ([conversations.md](conversations.md#messages-the-bot-sends-on-its-own)). It answers `{sent: true, conversation, message_id, activity_ids}`; a refusal answers `sent: false` with a `note` and posts nothing, and a failure in Teams or missing App ID/Secret answers `sent: false` with an `error`.
 
 `history` requires `conversation`: a conversation key (from `teams_bot/conversations`), a chat ID, or part of a name matching exactly one conversation. Without it, or when the name matches several conversations, the route returns `mode: "refused"` with a `note` and searches nothing.
 
