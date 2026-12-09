@@ -228,6 +228,7 @@ comment: looks good
 - The button label comes from an `Action.Execute` button's `title`, else its `verb`. Teams does not say which `Action.Submit` button was pressed, so the label is left out; give buttons `data` that tells them apart.
 - The card is named by the first line (up to 80 characters) of the archived message the press was made on; the part is left out when the archive does not hold that message.
 - `Action.Execute` (card version 1.5 or later) arrives as an `invoke`. The bot answers it in the HTTP response with the text "Got it, working on it.", which Teams shows as a short notice to the person who pressed (the card does not change), and then runs the turn; someone from another tenant or outside **Allowed users** gets "This bot does not allow you yet." and nothing runs. The card is never updated or replaced. Other `invoke` activities are ignored.
+- A card can be pressed any number of times, by anyone allowed, at any later time; each press is a new turn and the bot removes no repeats. Agents are told in `SKILL.md` to check the conversation's history before a button does something real.
 
 ## @mentions in the bot's messages
 

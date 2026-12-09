@@ -109,6 +109,10 @@ comment: looks good
   `text`); the part is left out when the archive does not hold it.
 - `Action.Execute` needs card `version` `"1.5"` or higher. The person who pressed sees a short notice "Got it,
   working on it." at once; the agent's answer follows as a normal message. The card itself is not changed.
+- A card stays pressable: every press, by anyone allowed, days later too, is a new turn, and nothing removes
+  repeats. Treat a press as a request, not a command. Before a button does something real (approve, send,
+  change data), read `teams_bot/history` of the conversation; when an earlier press on the same card was
+  already handled, say so and do not do it again.
 
 Recipes (each passes the route's checks; copy one and change the content):
 
