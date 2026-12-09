@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.0 — 2026-12-09
+
+- **Agents can start a new channel thread:** `teams_bot/send` takes `new_thread: true` to post a new top-level message into a channel instead of a reply in an existing thread. The channel can be named by its channel id, by the key of any archived thread in it, or as `team / channel`. The route answers with the new thread's key, and the thread is archived, so later sends and replies land in it. A new channel post has no subject line; a first line `# **Title**` shows as a large bold title (#53).
+- **A channel is no longer picked for a thread by guess:** a `teams_bot/send` that names a channel but not one exact thread key is refused with a note to pass the thread key or `new_thread: true`, instead of posting into whichever archived thread it matched.
+
 ## 1.6.1 — 2026-12-08
 
 - **The bot can @mention people:** a reply or a `teams_bot/send` message that writes `@` and a member's full display name (any case) now posts a real Teams mention, so the person is notified. The bot reads the conversation's members only when the text has an `@`; code and e-mail addresses are left alone. If the members cannot be read or Teams refuses the mentions, the message is still posted as plain text. Agents are told how to mention in their instructions (#49).
