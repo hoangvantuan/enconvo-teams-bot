@@ -11,7 +11,7 @@ import { resolveConversationScope } from "./history.js";
 interface SendParams {
     /** **Required.** The one conversation to post in: the key the bot gave in your instructions (or a key from `teams_bot/conversations`), its chat id, or part of a group or "team / channel" name. It has to name exactly one archived conversation in which the bot has received a message. A channel thread is posted in only when named by its exact thread key (`19:…@thread.tacv2;messageid=…`). With `new_thread`, it names a channel instead: its channel id (`19:…@thread.tacv2`), the key of any thread in it, or part of its "team / channel" name. */
     conversation?: string;
-    /** **Required.** The message to post, as Markdown. Long text is split into several messages. */
+    /** **Required.** The message to post, as Markdown. Teams renders Extended Markdown: tables, fenced code blocks, images, task lists and math (`$…$`) work; HTML does not. Outside code, write a literal dollar sign as `\$`. Long text is split into several messages. */
     text?: string;
     /** Start a new top-level post (a new thread) in the channel `conversation` names, instead of posting in an existing conversation. Channels only. The answer's `conversation` is the new thread's key. */
     new_thread?: boolean;
