@@ -22,6 +22,8 @@ import {
     conversationInstructions,
     conversationKey,
     conversationKind,
+    executeAsMessage,
+    isCardAction,
     mentionsBot,
     parseCommand,
     pickAgent,
@@ -390,6 +392,31 @@ function fromOtherTenant(config: BotConfig, activity: Activity): boolean {
     return Boolean(config.tenantId && tenant && tenant.toLowerCase() !== config.tenantId.toLowerCase());
 }
 
+/** The id Allowed users holds for the sender (Entra object id, else the Teams id), lower case. */
+function senderId(activity: Activity): string {
+    return (activity.from?.aadObjectId || activity.from?.id || "").toLowerCase();
+}
+
+const EXECUTE_ACK = "Got it, working on it.";
+const EXECUTE_REFUSED = "This bot does not allow you yet.";
+
+/**
+ * What the bot answers an `invoke` in the HTTP response itself. An Action.Execute press (`adaptiveCard/action`)
+ * gets a short text message Teams shows on the card, and, from an allowed sender of the bot's tenant, the
+ * message to run as an ordinary turn. Any other invoke gets an empty 200 and is ignored.
+ */
+export function answerInvoke(config: BotConfig, activity: Activity): { status: number; body?: unknown; message?: Activity } {
+    const message = executeAsMessage(activity);
+    if (!message) return { status: 200 };
+    const allowed = !fromOtherTenant(config, activity) && config.allowedUsers.includes(senderId(activity));
+    if (!allowed) log("WARN", `Refused a card button press from ${activity.from?.name ?? "?"} (${senderId(activity)}): other tenant or not in Allowed users`);
+    return {
+        status: 200,
+        body: { statusCode: 200, type: "application/vnd.microsoft.activity.message", value: allowed ? EXECUTE_ACK : EXECUTE_REFUSED },
+        message: allowed ? message : undefined,
+    };
+}
+
 export async function handleMessage(config: BotConfig, activity: Activity): Promise<void> {
     const startedAt = Date.now();
     const credentials = credentialsOf(config);
@@ -397,7 +424,7 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
     const kind = conversationKind(activity);
     const key = conversationKey(activity);
     const ref: ConversationRef = { serviceUrl: activity.serviceUrl!, conversationId: key, replyToId: activity.id };
-    const userId = (activity.from?.aadObjectId || activity.from?.id || "").toLowerCase();
+    const userId = senderId(activity);
     const userName = activity.from?.name || "Teams user";
     const botName = activity.recipient?.name || "Bot";
 
@@ -430,7 +457,8 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
     };
 
     const text = cleanText(activity);
-    const addressed = kind === "personal" || !config.requireMention || mentionsBot(activity);
+    // A card button press is meant for the bot, @mention or not.
+    const addressed = kind === "personal" || !config.requireMention || mentionsBot(activity) || isCardAction(activity);
     if (!addressed) return;
 
     if (!config.allowedUsers.includes(userId)) {
@@ -446,7 +474,8 @@ export async function handleMessage(config: BotConfig, activity: Activity): Prom
     const archived = archive.getMessages([messageId])[0]?.text ?? text;
     let said = archived || (files.length ? "(sent the attached files)" : MENTION_ONLY);
 
-    const command = parseCommand(text);
+    // A card press is an answer on a card, never a /command, whatever text it carries.
+    const command = isCardAction(activity) ? undefined : parseCommand(text);
     if (command) {
         let answer: string;
         let ok = true;
@@ -813,8 +842,14 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse): P
         return;
     }
 
-    // Answer at once: Teams retries when the bot takes longer than about 15 seconds.
-    res.writeHead(200).end();
+    // Answer at once: Teams retries when the bot takes longer than about 15 seconds. An Action.Execute
+    // press is answered with a body Teams shows on the card; its turn runs afterwards, like a message's.
+    const invoke = activity.type === "invoke" ? answerInvoke(config, activity) : undefined;
+    if (invoke?.body !== undefined) {
+        res.writeHead(invoke.status, { "Content-Type": "application/json" }).end(JSON.stringify(invoke.body));
+    } else {
+        res.writeHead(invoke?.status ?? 200).end();
+    }
     state.status.lastActivityAt = new Date().toISOString();
 
     if (!activity.serviceUrl || !activity.conversation?.id) return;
@@ -830,7 +865,11 @@ async function onRequest(req: http.IncomingMessage, res: http.ServerResponse): P
         enqueue(activity.conversation.id, async () => handleChange(activity));
     } else if (activity.type === "messageReaction") {
         if (!fromOtherTenant(config, activity)) recordEvent(() => reactionEvent(activity));
-    } else {
+    } else if (invoke?.message) {
+        const message = invoke.message;
+        enqueue(activity.conversation.id, () => handleMessage(config, message));
+    } else if (invoke?.body === undefined) {
+        // Not a refused card button press: that was answered above and has nothing left to run.
         log("INFO", `Ignored a ${activity.type} activity`);
     }
 }

@@ -19,6 +19,7 @@ import {
     conversationKind,
     type GraphChatMessage,
     graphMessageToActivity,
+    isCardAction,
     mentionsBot,
     quoteLine,
     quotedReferences,
@@ -113,7 +114,7 @@ const QUOTE_TEXT_MAX_CHARS = 1500;
  * carried. Answers those files too, so the agent is handed them with the reply.
  */
 function messageText(activity: Activity, conversationKey: string, store: Store = getStore()): { text: string; quotedFiles: StoredFile[] } {
-    let text = cleanText(activity);
+    let text = cleanText(activity, pressedCardTitle(activity, conversationKey, store));
     const quotedFiles: StoredFile[] = [];
     for (const ref of quotedReferences(activity)) {
         const id = store.findByActivity(ref.id, conversationKey);
@@ -129,6 +130,15 @@ function messageText(activity: Activity, conversationKey: string, store: Store =
         quotedFiles.push(...files);
     }
     return { text, quotedFiles };
+}
+
+/** For a card button press: the first line of the archived message it was pressed on (the card), if archived. */
+function pressedCardTitle(activity: Activity, conversationKey: string, store: Store): string | undefined {
+    if (!isCardAction(activity) || !activity.replyToId) return undefined;
+    const id = store.findByActivity(activity.replyToId, conversationKey);
+    const card = id === undefined ? undefined : store.getMessages([id])[0];
+    // Heading and bold markers say nothing about which card it was.
+    return card?.text.split("\n")[0].replace(/^\s*#+\s*/, "").replace(/\*\*|__/g, "").trim();
 }
 
 /**

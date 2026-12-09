@@ -39,6 +39,15 @@ export interface Activity {
     recipient?: ChannelAccount;
     conversation?: { id?: string; conversationType?: string; tenantId?: string; name?: string };
     entities?: Entity[];
+    /**
+     * A card button press: the input values and the button's `data` (Action.Submit, on a message), or
+     * `{ action: { type, title, verb, data } }` (Action.Execute, on an `adaptiveCard/action` invoke).
+     */
+    value?: unknown;
+    /** invoke only: what is asked, e.g. "adaptiveCard/action". */
+    name?: string;
+    /** Set by the bot, not Teams: the label of the Action.Execute button a message was made from. */
+    cardButton?: string;
     channelData?: {
         tenant?: { id?: string };
         team?: { id?: string; name?: string; aadGroupId?: string };
@@ -101,8 +110,10 @@ function decodeEntities(text: string): string {
  * - turns any other quoted block (blockquote) into `> ` lines
  * - drops the remaining HTML
  * - adds the text of each card, code snippet and forwarded message attached (see attachmentText)
+ * - adds the button and input values of a card button press last (see cardActionText); `cardTitle` names
+ *   the card pressed, when the caller found it in the archive
  */
-export function cleanText(activity: Activity): string {
+export function cleanText(activity: Activity, cardTitle?: string): string {
     let text = (activity.text ?? "").replace(QUOTED_TAG, "");
     const botId = activity.recipient?.id;
     for (const entity of activity.entities ?? []) {
@@ -144,9 +155,56 @@ export function cleanText(activity: Activity): string {
         body,
         forwarded && !hasForwardReference ? `[Forwarded message: ${forwarded}]` : "",
         ...(activity.attachments ?? []).map(attachmentText),
+        isCardAction(activity) ? cardActionText(activity, cardTitle) : "",
     ]
         .filter(Boolean)
         .join("\n");
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** True when the message is a card button press (Action.Submit, or an Action.Execute the bot turned into a message). */
+export function isCardAction(activity: Activity): boolean {
+    return (activity.type ?? "message") === "message" && isPlainObject(activity.value);
+}
+
+/** How much of the pressed card's first line names it. */
+const CARD_TITLE_MAX_CHARS = 80;
+
+/**
+ * A card button press as readable text, for the archive and the agent alike:
+ * ```
+ * [Card button: "Approve" on the card "Daily report 2026-12-09"]
+ * decision: approve
+ * ```
+ * One line per value, Teams' own `msteams` key left out, non-string values as compact JSON, `(no values)`
+ * when there are none. Action.Submit does not say which button was pressed, so it has no label.
+ */
+export function cardActionText(activity: Activity, cardTitle?: string): string {
+    const values = isPlainObject(activity.value) ? activity.value : {};
+    const label = activity.cardButton?.trim();
+    let title = (cardTitle ?? "").split("\n")[0].trim();
+    if (title.length > CARD_TITLE_MAX_CHARS) title = `${title.slice(0, CARD_TITLE_MAX_CHARS - 1)}…`;
+    const head = `[Card button${label ? `: "${label}"` : ""}${title ? ` on the card "${title}"` : ""}]`;
+    const lines = Object.entries(values)
+        .filter(([key]) => key !== "msteams")
+        .map(([key, value]) => `${key}: ${typeof value === "string" ? value : JSON.stringify(value)}`);
+    return [head, ...(lines.length ? lines : ["(no values)"])].join("\n");
+}
+
+/**
+ * The message an Action.Execute invoke stands for, so it runs as an ordinary turn: `value` is the button's
+ * `data` and `cardButton` its title (or verb). Undefined for any other invoke.
+ */
+export function executeAsMessage(activity: Activity): Activity | undefined {
+    if (activity.type !== "invoke" || activity.name !== "adaptiveCard/action") return undefined;
+    const action = isPlainObject(activity.value) && isPlainObject(activity.value.action) ? activity.value.action : {};
+    const data = action.data === undefined ? {} : isPlainObject(action.data) ? action.data : { data: action.data };
+    const label = [action.title, action.verb].find((v): v is string => typeof v === "string" && v.trim() !== "");
+    const { name: _name, ...rest } = activity;
+    return { ...rest, type: "message", text: undefined, value: data, cardButton: label };
 }
 
 const QUOTED_TAG = /<quoted\b[^>]*\/?>/gi;
