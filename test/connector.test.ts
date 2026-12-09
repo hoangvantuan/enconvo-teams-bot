@@ -276,6 +276,7 @@ test("sendText posts @full names of members as Teams mentions", async () => {
     assert.equal(calls[0].url, "https://smba.trafficmanager.net/emea/v3/conversations/19%3Ag%40thread.v2/pagedmembers?pageSize=500");
     assert.equal(calls[1].url, "https://smba.trafficmanager.net/emea/v3/conversations/19%3Ag%40thread.v2/pagedmembers?pageSize=500&continuationToken=next%2Fpage%2B1");
     assert.equal(calls[2].body?.text, "<at>Lê Thị Mỹ Kim</at> <at>Nguyễn Văn Thanh</at> xác nhận");
+    assert.equal(calls[2].body?.textFormat, "extendedmarkdown");
     assert.deepEqual(calls[2].body?.entities, [
         { type: "mention", text: "<at>Lê Thị Mỹ Kim</at>", mentioned: { id: "29:kim", name: "Lê Thị Mỹ Kim" } },
         { type: "mention", text: "<at>Nguyễn Văn Thanh</at>", mentioned: { id: "29:thanh", name: "Nguyễn Văn Thanh" } },
@@ -293,14 +294,14 @@ test("sendText does not read the members when the text has no @", async () => {
     const calls = fakeConnector({ members });
     await sendText(credentials, group, "Plain reply");
     assert.deepEqual(calls.map((c) => c.method), ["POST"]);
-    assert.deepEqual(calls[0].body, { type: "message", text: "Plain reply", textFormat: "markdown" });
+    assert.deepEqual(calls[0].body, { type: "message", text: "Plain reply", textFormat: "extendedmarkdown" });
 });
 
 test("sendText posts plain text when the members cannot be read", async () => {
     const calls = fakeConnector({ members: () => new Response("no", { status: 500 }) });
     const ids = await sendText(credentials, group, "Hi @Lê Thị Mỹ Kim");
     assert.deepEqual(ids, ["m1"]);
-    assert.deepEqual(calls[1].body, { type: "message", text: "Hi @Lê Thị Mỹ Kim", textFormat: "markdown" });
+    assert.deepEqual(calls[1].body, { type: "message", text: "Hi @Lê Thị Mỹ Kim", textFormat: "extendedmarkdown" });
 });
 
 test("sendText posts a message again without mentions when Teams rejects them", async () => {
@@ -309,7 +310,8 @@ test("sendText posts a message again without mentions when Teams rejects them", 
     assert.deepEqual(ids, ["m2"]);
     assert.deepEqual(calls.map((c) => c.method), ["GET", "GET", "POST", "POST"]);
     assert.equal(calls[2].body?.entities?.length, 1);
-    assert.deepEqual(calls[3].body, { type: "message", text: "Hi @Lê Thị Mỹ Kim", textFormat: "markdown" });
+    assert.equal(calls[2].body?.textFormat, "extendedmarkdown");
+    assert.deepEqual(calls[3].body, { type: "message", text: "Hi @Lê Thị Mỹ Kim", textFormat: "extendedmarkdown" });
 });
 
 test("sendText does not post twice when Teams fails a message for another reason than a bad request", async () => {
@@ -331,7 +333,7 @@ test("createChannelThread creates a top-level post in the channel and answers th
     assert.equal(calls[0].url, "https://smba.trafficmanager.net/emea/v3/conversations");
     assert.equal(calls[0].body?.isGroup, true);
     assert.deepEqual(calls[0].body?.channelData, { channel: { id: "19:c@thread.tacv2" } });
-    assert.deepEqual(calls[0].body?.activity, { type: "message", text: "Daily report", textFormat: "markdown" });
+    assert.deepEqual(calls[0].body?.activity, { type: "message", text: "Daily report", textFormat: "extendedmarkdown" });
 });
 
 test("createChannelThread builds the key from the activity id when Teams answers a bare channel id", async () => {
@@ -349,6 +351,8 @@ test("createChannelThread posts the rest of a long text into the new thread, wit
     assert.equal(calls[0].url, "https://smba.trafficmanager.net/emea/v3/conversations/19%3Ac%40thread.tacv2/pagedmembers?pageSize=500");
     assert.equal(calls[2].url, "https://smba.trafficmanager.net/emea/v3/conversations");
     assert.equal(calls[2].body?.activity?.entities?.length, 1);
+    assert.equal(calls[2].body?.activity?.textFormat, "extendedmarkdown");
+    assert.equal(calls[3].body?.textFormat, "extendedmarkdown");
     assert.equal(calls[3].url, "https://smba.trafficmanager.net/emea/v3/conversations/19%3Ac%40thread.tacv2%3Bmessageid%3D1734/activities");
     assert.equal(calls[3].body?.entities?.length, 1);
 });
@@ -357,7 +361,7 @@ test("createChannelThread creates the post again without mentions when Teams rej
     const calls = fakeConnector({ members, posts: [() => new Response("bad mention", { status: 400 }), created()] });
     const thread = await createChannelThread(credentials, channel, "Hi @Lê Thị Mỹ Kim");
     assert.deepEqual(thread.activityIds, ["1734"]);
-    assert.deepEqual(calls[3].body?.activity, { type: "message", text: "Hi @Lê Thị Mỹ Kim", textFormat: "markdown" });
+    assert.deepEqual(calls[3].body?.activity, { type: "message", text: "Hi @Lê Thị Mỹ Kim", textFormat: "extendedmarkdown" });
 });
 
 test("createChannelThread fails when Teams refuses the post or answers no id", async () => {

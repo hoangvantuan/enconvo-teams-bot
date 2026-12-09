@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The bot's messages (agent replies and `teams_bot/send`) now use Teams Extended Markdown: tables, fenced code blocks with highlighting, images, task lists and math render. HTML is not supported; agents are told to write a literal `$` as `\$`.
+
 ## 1.7.0 — 2026-12-09
 
 - **Agents can start a new channel thread:** `teams_bot/send` takes `new_thread: true` to post a new top-level message into a channel instead of a reply in an existing thread. The channel can be named by its channel id, by the key of any archived thread in it, or as `team / channel`. The route answers with the new thread's key, and the thread is archived, so later sends and replies land in it. A new channel post has no subject line; a first line `# **Title**` shows as a large bold title (#53).

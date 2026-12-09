@@ -270,11 +270,12 @@ async function post(credentials: Credentials, ref: ConversationRef, activity: Re
 }
 
 /**
- * Posts one part of a message through `send`. Mentions go along when the part names members; when Teams
- * refuses them as a bad request (HTTP 400, so nothing was posted), the part goes again as plain text.
+ * Posts one part of a message through `send`, as Teams Extended Markdown (tables, fenced code, images and
+ * math render; HTML does not). Mentions go along when the part names members; when Teams refuses them as
+ * a bad request (HTTP 400, so nothing was posted), the part goes again without them.
  */
 async function postPart<T>(part: string, members: ChannelAccount[], send: (activity: Record<string, unknown>) => Promise<T>): Promise<T> {
-    const plain = { type: "message", text: part, textFormat: "markdown" };
+    const plain = { type: "message", text: part, textFormat: "extendedmarkdown" };
     const mentioned = applyMentions(part, members);
     if (!mentioned.entities.length) return send(plain);
     try {
