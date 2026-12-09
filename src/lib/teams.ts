@@ -283,7 +283,7 @@ function cardLines(node: unknown, lines: string[]): string[] {
  * The text of an attachment that carries some: an Adaptive Card, a code snippet or a forwarded message.
  * Files and Loop components answer ""; quotes (`messageReference`) are read by quotedReferences.
  */
-function attachmentText(attachment: Attachment): string {
+export function attachmentText(attachment: Attachment): string {
     const type = attachment.contentType ?? "";
     const content = parseContent(attachment.content);
     if (!content) return "";

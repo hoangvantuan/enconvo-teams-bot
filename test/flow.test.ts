@@ -123,6 +123,9 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
             sent.push(text);
             return [`reply-${sent.length}`];
         },
+        sendCard: async () => {
+            throw new Error("not used in flow tests");
+        },
         sendTyping: async () => undefined,
         createChannelThread: async () => {
             throw new Error("not used in flow tests");
@@ -994,6 +997,9 @@ test("a reply Teams refuses still writes the turn event, marked as not delivered
     setTransport({
         sendText: async () => {
             throw new Error("Teams said 503");
+        },
+        sendCard: async () => {
+            throw new Error("not used in flow tests");
         },
         sendTyping: async () => undefined,
         createChannelThread: async () => {

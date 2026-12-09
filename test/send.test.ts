@@ -33,7 +33,8 @@ let dir: string;
 let store: Store;
 let eventsFile: string;
 let posts: Array<{ ref: ConversationRef; text: string }>;
-let creates: Array<{ ref: { serviceUrl: string; channelId: string }; text: string }>;
+let creates: Array<{ ref: { serviceUrl: string; channelId: string }; text: string; card?: unknown }>;
+let cards: Array<{ ref: ConversationRef; text: string; card: unknown }>;
 let failWith: Error | undefined;
 
 beforeEach(() => {
@@ -42,6 +43,7 @@ beforeEach(() => {
     eventsFile = path.join(dir, "events.jsonl");
     posts = [];
     creates = [];
+    cards = [];
     failWith = undefined;
     setEventsFile(eventsFile);
     setStoreProvider(() => store);
@@ -51,10 +53,15 @@ beforeEach(() => {
             posts.push({ ref, text });
             return [`17330000000${posts.length}`];
         },
-        sendTyping: async () => undefined,
-        createChannelThread: async (_credentials, ref, text) => {
+        sendCard: async (_credentials, ref, text, card) => {
             if (failWith) throw failWith;
-            creates.push({ ref, text });
+            cards.push({ ref, text, card });
+            return [`17350000000${cards.length}`];
+        },
+        sendTyping: async () => undefined,
+        createChannelThread: async (_credentials, ref, text, card) => {
+            if (failWith) throw failWith;
+            creates.push({ ref, text, card });
             const id = `17340000000${creates.length}`;
             return { conversationId: `${ref.channelId};messageid=${id}`, activityIds: [id] };
         },
@@ -447,6 +454,7 @@ test("B1: after a new_thread send, the bare channel ID still gets the new_thread
 test("E1: a later part failing after the post was created archives the new thread and answers its key", async () => {
     setTransport({
         sendText: async () => [],
+        sendCard: async () => [],
         sendTyping: async () => undefined,
         createChannelThread: async () => {
             throw Object.assign(new Error("Teams rejected the message activity: HTTP 503 busy"), {
@@ -469,4 +477,116 @@ test("E1: a later part failing after the post was created archives the new threa
     assert.equal(event.ok, true);
     assert.equal(event.conversation, result.conversation);
     assert.match(String(event.error), /HTTP 503/);
+});
+
+const factCard = {
+    type: "AdaptiveCard",
+    body: [
+        { type: "TextBlock", text: "Daily cost report" },
+        { type: "FactSet", facts: [{ title: "Spend", value: "$1,240" }] },
+    ],
+};
+
+test("R1: a card goes to the conversation as one card send, archived with its words and the card as raw", async () => {
+    const result = await send({ conversation: "a:1xyz", text: "Daily cost report 2026-12-09", card: factCard });
+    assert.equal(result.sent, true);
+    assert.equal(result.conversation, "a:1xyz");
+    assert.deepEqual(result.activity_ids, ["173500000001"]);
+    assert.equal(posts.length, 0, "no text message besides the card");
+    assert.equal(cards.length, 1);
+    assert.deepEqual(cards[0].ref, { serviceUrl: SERVICE_URL, conversationId: "a:1xyz" });
+    assert.equal(cards[0].text, "Daily cost report 2026-12-09");
+    assert.deepEqual(cards[0].card, { ...factCard, version: "1.5", fallbackText: "Daily cost report 2026-12-09" });
+    const archived = store.getMessages([result.message_id!])[0];
+    assert.equal(archived.fromBot, true);
+    assert.equal(archived.text, "Daily cost report 2026-12-09\n[Card: Daily cost report\nSpend: $1,240]");
+    assert.equal(store.findByActivity("173500000001", "a:1xyz"), result.message_id);
+    assert.ok(store.keywordSearch("spend", { conversation: "a:1xyz" }, 5).flat().includes(result.message_id!), "search finds the card's words");
+    const [event] = events().filter((e) => e.type === "send");
+    assert.equal(event.ok, true);
+    assert.equal(event.parts, 1);
+});
+
+test("R1: the archived raw is the card that was sent", async () => {
+    const result = await send({ conversation: "a:1xyz", text: "Report", card: factCard });
+    const db = new (process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite")).DatabaseSync(path.join(dir, "teams.db"));
+    try {
+        const row = db.prepare("SELECT raw FROM messages WHERE id = ?").get(result.message_id!) as { raw: string };
+        assert.deepEqual(JSON.parse(row.raw), cards[0].card);
+    } finally {
+        db.close();
+    }
+});
+
+test("R2: a card with new_thread starts the new post with the card and archives the new thread", async () => {
+    const result = await send({ conversation: "19:chan@thread.tacv2", text: "Daily cost report", card: factCard, new_thread: true });
+    assert.equal(result.sent, true);
+    assert.equal(result.conversation, "19:chan@thread.tacv2;messageid=173400000001");
+    assert.equal(creates.length, 1);
+    assert.equal(creates[0].ref.channelId, "19:chan@thread.tacv2");
+    assert.equal(creates[0].text, "Daily cost report");
+    assert.deepEqual(creates[0].card, { ...factCard, version: "1.5", fallbackText: "Daily cost report" });
+    const archived = store.getMessages([result.message_id!])[0];
+    assert.equal(archived.conversationKey, result.conversation);
+    assert.match(archived.text, /^Daily cost report\n\[Card: Daily cost report\nSpend: \$1,240\]$/);
+    assert.equal(store.getConversationInfo(result.conversation!)?.threadRootId, "173400000001");
+});
+
+test("R2: Teams failing a card new_thread answers an error and archives nothing", async () => {
+    failWith = Object.assign(new Error("Teams rejected the new channel thread: HTTP 400 bad card"), { status: 400 });
+    const before = store.listConversations().length;
+    const result = await send({ conversation: "19:chan@thread.tacv2", text: "Report", card: factCard, new_thread: true });
+    assert.equal(result.sent, false);
+    assert.match(result.error ?? "", /HTTP 400/);
+    assert.equal(store.listConversations().length, before);
+});
+
+test("R3–R8: a card that fails the checks is refused with a note and nothing is posted, with or without new_thread", async () => {
+    const bad: Array<[unknown, RegExp]> = [
+        ["{}", /JSON object/],
+        [[], /JSON object/],
+        [null, /JSON object/],
+        [{ ...factCard, type: "MessageCard" }, /"type" must be "AdaptiveCard"/],
+        [{ ...factCard, version: "1.7" }, /1\.6/],
+        [{ ...factCard, body: {} }, /"body"/],
+        [{ ...factCard, body: [{ type: "TextBlock", text: "a".repeat(50000) }] }, /limit/],
+        [{ ...factCard, body: [{ type: "TextBlock", text: "Hi ${name}" }] }, /\$\{…\}/],
+    ];
+    for (const [card, note] of bad) {
+        for (const params of [{ conversation: "a:1xyz" }, { conversation: "19:chan@thread.tacv2", new_thread: true }]) {
+            const result = await send({ ...params, text: "Report", card });
+            assert.equal(result.sent, false, JSON.stringify(card)?.slice(0, 40));
+            assert.match(result.note ?? "", note);
+            assert.match(result.note ?? "", /^Nothing was sent/);
+        }
+    }
+    assert.equal(posts.length + cards.length + creates.length, 0);
+    assert.ok(events().filter((e) => e.type === "send").every((e) => e.refused === true));
+});
+
+test("R9: Teams refusing a card answers its error and archives nothing; no text is sent instead", async () => {
+    for (const status of [400, 413]) {
+        failWith = Object.assign(new Error(`Teams rejected the message activity: HTTP ${status} no`), { status });
+        const before = store.latest({ conversation: "a:1xyz" }, 50).length;
+        const result = await send({ conversation: "a:1xyz", text: "Report", card: factCard });
+        assert.equal(result.sent, false);
+        assert.match(result.error ?? "", new RegExp(`HTTP ${status}`));
+        assert.equal(store.latest({ conversation: "a:1xyz" }, 50).length, before);
+    }
+    assert.equal(posts.length, 0);
+});
+
+test("R10: a card with empty text is refused like any empty text", async () => {
+    for (const params of [{ conversation: "a:1xyz" }, { conversation: "19:chan@thread.tacv2", new_thread: true }]) {
+        const result = await send({ ...params, text: "  ", card: factCard });
+        assert.equal(result.sent, false);
+        assert.match(result.note ?? "", /"text" is empty/);
+    }
+    assert.equal(cards.length + creates.length, 0);
+});
+
+test("without card, a send passes no card to the transport", async () => {
+    await send({ conversation: "19:chan@thread.tacv2", text: "Report", new_thread: true });
+    assert.equal(creates[0].card, undefined);
+    assert.equal(cards.length, 0);
 });
