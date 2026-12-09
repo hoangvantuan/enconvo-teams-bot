@@ -1,4 +1,6 @@
 /** Sends activities back to Teams through the Bot Connector REST API. */
+import type { IAdaptiveCard } from "@microsoft/teams.cards";
+import { ADAPTIVE_CARD } from "./cards.js";
 import { log } from "./config.js";
 import { applyMentions, type ChannelAccount, type GraphChatMessage, splitMessage } from "./teams.js";
 
@@ -245,14 +247,18 @@ export interface ConversationRef {
     replyToId?: string;
 }
 
-async function post(credentials: Credentials, ref: ConversationRef, activity: Record<string, unknown>): Promise<string | undefined> {
+/**
+ * Posts an activity (a reply when `ref.replyToId` is set); with `PUT`, replaces the activity `ref.replyToId`
+ * names instead.
+ */
+async function post(credentials: Credentials, ref: ConversationRef, activity: Record<string, unknown>, method: "POST" | "PUT" = "POST"): Promise<string | undefined> {
     const base = ref.serviceUrl.replace(/\/$/, "");
     const conversation = encodeURIComponent(ref.conversationId);
     const url = ref.replyToId
         ? `${base}/v3/conversations/${conversation}/activities/${encodeURIComponent(ref.replyToId)}`
         : `${base}/v3/conversations/${conversation}/activities`;
     const response = await fetch(url, {
-        method: "POST",
+        method,
         headers: {
             Authorization: `Bearer ${await getBotToken(credentials)}`,
             "Content-Type": "application/json",
@@ -261,7 +267,7 @@ async function post(credentials: Credentials, ref: ConversationRef, activity: Re
     });
     if (!response.ok) {
         const text = (await response.text().catch(() => "")).slice(0, 300);
-        throw Object.assign(new Error(`Teams rejected the ${activity.type} activity: HTTP ${response.status} ${text}`), {
+        throw Object.assign(new Error(`Teams rejected the ${activity.type} activity${method === "PUT" ? " update" : ""}: HTTP ${response.status} ${text}`), {
             status: response.status,
         });
     }
@@ -270,11 +276,12 @@ async function post(credentials: Credentials, ref: ConversationRef, activity: Re
 }
 
 /**
- * Posts one part of a message through `send`. Mentions go along when the part names members; when Teams
- * refuses them as a bad request (HTTP 400, so nothing was posted), the part goes again as plain text.
+ * Posts one part of a message through `send`, as Teams Extended Markdown (tables, fenced code, images and
+ * math render; HTML does not). Mentions go along when the part names members; when Teams refuses them as
+ * a bad request (HTTP 400, so nothing was posted), the part goes again without them.
  */
 async function postPart<T>(part: string, members: ChannelAccount[], send: (activity: Record<string, unknown>) => Promise<T>): Promise<T> {
-    const plain = { type: "message", text: part, textFormat: "markdown" };
+    const plain = { type: "message", text: part, textFormat: "extendedmarkdown" };
     const mentioned = applyMentions(part, members);
     if (!mentioned.entities.length) return send(plain);
     try {
@@ -326,36 +333,24 @@ export interface ChannelRef {
  * creates the thread (`POST /v3/conversations`), the rest are posted into it. `@<member's full name>`
  * mentions work in every part, as in {@link sendText}. Answers the new thread's conversation key
  * (`<channel>;messageid=<root>`) and the ids Teams gave the posted messages, the root's first. When a
- * later part fails, the error carries `createdThread` ({@link CreatedThread}).
+ * later part fails, the error carries `createdThread` ({@link CreatedThread}). With `card` (already
+ * checked, see cards.ts), the post is that one card activity ({@link cardActivity}) instead.
  */
 export async function createChannelThread(
     credentials: Credentials,
     channel: ChannelRef,
     text: string,
+    card?: IAdaptiveCard,
 ): Promise<{ conversationId: string; activityIds: string[] }> {
-    const base = channel.serviceUrl.replace(/\/$/, "");
+    if (card) {
+        // A card is one activity: never split, no @mentions.
+        const { conversationId, rootId } = threadKey(channel, await postThreadRoot(credentials, channel, cardActivity(text, card)));
+        return { conversationId, activityIds: [rootId] };
+    }
     const members = await membersFor(credentials, { serviceUrl: channel.serviceUrl, conversationId: channel.channelId }, text);
     const [first, ...rest] = splitMessage(text);
-    const created = await postPart(first, members, async (activity) => {
-        const response = await fetch(`${base}/v3/conversations`, {
-            method: "POST",
-            headers: {
-                Authorization: `Bearer ${await getBotToken(credentials)}`,
-                "Content-Type": "application/json",
-            },
-            body: JSON.stringify({ isGroup: true, channelData: { channel: { id: channel.channelId } }, activity }),
-        });
-        if (!response.ok) {
-            const body = (await response.text().catch(() => "")).slice(0, 300);
-            throw Object.assign(new Error(`Teams rejected the new channel thread: HTTP ${response.status} ${body}`), {
-                status: response.status,
-            });
-        }
-        return (await response.json().catch(() => ({}))) as { id?: string; activityId?: string };
-    });
-    const rootId = created.activityId ?? /;messageid=(\d+)/.exec(created.id ?? "")?.[1];
-    if (!rootId) throw new Error("Teams created the channel thread but answered no id for it");
-    const conversationId = created.id?.includes(";messageid=") ? created.id : `${channel.channelId};messageid=${rootId}`;
+    const created = await postPart(first, members, (activity) => postThreadRoot(credentials, channel, activity));
+    const { conversationId, rootId } = threadKey(channel, created);
     const ref = { serviceUrl: channel.serviceUrl, conversationId };
     const activityIds = [rootId];
     const posted = [first];
@@ -372,6 +367,59 @@ export async function createChannelThread(
         });
     }
     return { conversationId, activityIds };
+}
+
+/** Creates the root post of a new channel thread (`POST /v3/conversations`) with `activity`; answers what Teams answered. */
+async function postThreadRoot(
+    credentials: Credentials,
+    channel: ChannelRef,
+    activity: Record<string, unknown>,
+): Promise<{ id?: string; activityId?: string }> {
+    const response = await fetch(`${channel.serviceUrl.replace(/\/$/, "")}/v3/conversations`, {
+        method: "POST",
+        headers: {
+            Authorization: `Bearer ${await getBotToken(credentials)}`,
+            "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ isGroup: true, channelData: { channel: { id: channel.channelId } }, activity }),
+    });
+    if (!response.ok) {
+        const body = (await response.text().catch(() => "")).slice(0, 300);
+        throw Object.assign(new Error(`Teams rejected the new channel thread: HTTP ${response.status} ${body}`), {
+            status: response.status,
+        });
+    }
+    return (await response.json().catch(() => ({}))) as { id?: string; activityId?: string };
+}
+
+/** The new thread's key (`<channel>;messageid=<root>`) and root id from what Teams answered to the create. */
+function threadKey(channel: ChannelRef, created: { id?: string; activityId?: string }): { conversationId: string; rootId: string } {
+    const rootId = created.activityId ?? /;messageid=(\d+)/.exec(created.id ?? "")?.[1];
+    if (!rootId) throw new Error("Teams created the channel thread but answered no id for it");
+    const conversationId = created.id?.includes(";messageid=") ? created.id : `${channel.channelId};messageid=${rootId}`;
+    return { conversationId, rootId };
+}
+
+/**
+ * The one activity that carries a card: `text` as the notification preview (`summary`), the card as an
+ * Adaptive Card attachment. `text` is not shown as a message body, so the content does not show twice.
+ */
+export function cardActivity(text: string, card: IAdaptiveCard): Record<string, unknown> {
+    return { type: "message", summary: text, attachments: [{ contentType: ADAPTIVE_CARD, content: card }] };
+}
+
+/** Posts one card activity ({@link cardActivity}) and answers the id Teams gave it. The card is never split. */
+export async function sendCard(credentials: Credentials, ref: ConversationRef, text: string, card: IAdaptiveCard): Promise<string[]> {
+    const id = await post(credentials, ref, cardActivity(text, card));
+    return id ? [id] : [];
+}
+
+/**
+ * Replaces the card activity `activityId` the bot posted with {@link cardActivity}(`text`, `card`), for
+ * everyone in the conversation (`PUT /v3/conversations/{id}/activities/{activityId}`). Throws as a post does.
+ */
+export async function updateCard(credentials: Credentials, ref: ConversationRef, activityId: string, text: string, card: IAdaptiveCard): Promise<void> {
+    await post(credentials, { serviceUrl: ref.serviceUrl, conversationId: ref.conversationId, replyToId: activityId }, { ...cardActivity(text, card), id: activityId }, "PUT");
 }
 
 /** On an error thrown by {@link createChannelThread} after the root post was created: the thread and what was posted. */

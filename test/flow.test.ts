@@ -17,7 +17,8 @@ import { getConversation, setAgentRouteCaller, setStoreProvider, setTurnTimeout,
 import { type BotConfig, configFrom } from "../src/lib/config.js";
 import { setEventsFile } from "../src/lib/events.js";
 import { setFileCacheDir } from "../src/lib/filecache.js";
-import { handleChange, handleMessage, setDeps, setTransport } from "../src/lib/server.js";
+import { answerInvoke, handleChange, handleMessage, setDeps, setTransport } from "../src/lib/server.js";
+import { cardArchiveText } from "../src/lib/cards.js";
 import { type ConversationInfo, Store } from "../src/lib/store.js";
 import { type Activity, cleanText, mentionsBot } from "../src/lib/teams.js";
 
@@ -60,6 +61,10 @@ interface Harness {
     config: BotConfig;
     /** Every message the bot would post to Teams. */
     sent: string[];
+    /** Every card the bot replaced in Teams. */
+    updates: Array<{ activityId: string; text: string; card: Record<string, unknown> }>;
+    /** Makes every card update in Teams fail from now on (undefined: they work again). */
+    setUpdateError(error: Error | undefined): void;
     /** Every agent route called, with its parameters. */
     calls: Array<{ route: string; params: Record<string, unknown> }>;
     /** Every message the bot asked Teams to read for it. */
@@ -90,6 +95,8 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "teams-flow-"));
     const store = new Store(path.join(dir, "teams.db"));
     const sent: string[] = [];
+    const updates: Harness["updates"] = [];
+    let updateError: Error | undefined;
     const calls: Harness["calls"] = [];
     const gaps: Activity[] = [];
     const failures: Array<{ route: string; how?: string }> = [];
@@ -123,7 +130,14 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
             sent.push(text);
             return [`reply-${sent.length}`];
         },
+        sendCard: async () => {
+            throw new Error("not used in flow tests");
+        },
         sendTyping: async () => undefined,
+        updateCard: async (_credentials, _ref, activityId, text, card) => {
+            if (updateError) throw updateError;
+            updates.push({ activityId, text, card: card as unknown as Record<string, unknown> });
+        },
         createChannelThread: async () => {
             throw new Error("not used in flow tests");
         },
@@ -203,6 +217,10 @@ function harness(settings: Record<string, unknown> = {}, options: HarnessOptions
         store,
         config,
         sent,
+        updates,
+        setUpdateError: (error) => {
+            updateError = error;
+        },
         calls,
         gaps,
         run: (activity) => handleMessage(config, activity),
@@ -294,7 +312,7 @@ function at(minutes: number): string {
  * The instance the plugin's own code opens: archive.ts keeps one store on globalThis under a name that
  * carries the store's version, so a test that runs the real archive has to hand its store over there.
  */
-const STORE_GLOBALS = ["__enconvo_teams_bot_store_v7__", "__enconvo_teams_bot_store_v4__", "__enconvo_teams_bot_store_v3__", "__enconvo_teams_bot_store_v2__"];
+const STORE_GLOBALS = ["__enconvo_teams_bot_store_v8__", "__enconvo_teams_bot_store_v4__", "__enconvo_teams_bot_store_v3__", "__enconvo_teams_bot_store_v2__"];
 
 /**
  * Hands the real archive this test's store, and stubs Microsoft's sign-in and Graph with `page`: given the
@@ -995,7 +1013,11 @@ test("a reply Teams refuses still writes the turn event, marked as not delivered
         sendText: async () => {
             throw new Error("Teams said 503");
         },
+        sendCard: async () => {
+            throw new Error("not used in flow tests");
+        },
         sendTyping: async () => undefined,
+        updateCard: async () => undefined,
         createChannelThread: async () => {
             throw new Error("not used in flow tests");
         },
@@ -1581,4 +1603,304 @@ test("with the cache set to 0 a SharePoint file stays a link and the connector i
     await h.run(message({ id: "m1", sender: AN, text: "read", at: at(0), attachments: [{ name: "plan.txt", contentUrl: "https://contoso.sharepoint.com/plan.txt" }] }));
     assert.equal(h.calls.filter((call) => call.route === "mcp/tools/call").length, 0);
     assert.match(String(h.lastCall("agent/call").message), /plan\.txt \(https:\/\/contoso\.sharepoint\.com\/plan\.txt\)/);
+});
+
+// ---- card button presses ----------------------------------------------------
+
+const CARD_TEXT = "Daily report 2026-12-09\n[Card: Daily report 2026-12-09\nDecision\nApprove]";
+
+/**
+ * Runs the real archive on the harness's store (no Graph read is made: a press does not @mention the bot),
+ * so a press is archived with the name of the card it was pressed on. Archives that card as the bot's.
+ */
+function withCard(t: { after(fn: () => void): void }, h: Harness, conversation: Activity): void {
+    useRealArchive(t, h, () => []);
+    setDeps({});
+    h.store.addMessage({ conversation: conversationInfo(conversation), activityId: "card-1", senderName: BOT.name, fromBot: true, text: CARD_TEXT });
+}
+
+/** An Action.Submit press: a message with the input values in `value` and, as Teams sends it, no text. */
+function submit(options: Omit<MessageOptions, "text"> & { text?: string; value: Record<string, unknown>; replyToId?: string }): Activity {
+    return { ...message({ ...options, text: options.text ?? "", mention: false }), replyToId: options.replyToId ?? "card-1", value: options.value };
+}
+
+function stored(h: Harness, conversation: string, activityId: string): string | undefined {
+    return h.store.latest({ conversation }, 20).find((m) => m.activityId === activityId)?.text;
+}
+
+const PRESSED = '[Card button on the card "Daily report 2026-12-09"]\ndecision: approve\ncomment: ok';
+
+test("B1: a Submit press in a 1:1 chat is archived and answered as readable text naming the card", async (t) => {
+    const h = harness();
+    const press = submit({ id: "p1", sender: AN, at: at(0), kind: "personal", value: { decision: "approve", comment: "ok" } });
+    withCard(t, h, press);
+    await h.run(press);
+    assert.equal(stored(h, "a:1on1", "p1"), PRESSED);
+    assert.ok(String(h.lastCall("agent/call").message).includes(PRESSED), "the agent is given the press as the archive keeps it");
+    assert.deepEqual(h.sent, ["ok"]);
+    assert.equal(h.events().filter((e) => e.type === "turn").at(-1)?.outcome, "answered", "a press is an ordinary turn");
+});
+
+test("B2: a Submit press in a group chat that needs an @mention is answered without one", async (t) => {
+    const h = harness();
+    const press = submit({ id: "g1", sender: BEN, at: at(0), value: { decision: "approve", comment: "ok" } });
+    withCard(t, h, press);
+    await h.run(press);
+    assert.equal(stored(h, KEY, "g1"), PRESSED);
+    assert.match(String(h.lastCall("agent/call").message), /Ben: \[Card button on the card "Daily report 2026-12-09"\]\ndecision: approve\ncomment: ok/);
+    assert.equal(h.sent.length, 1);
+    assert.equal(h.gaps.length, 0, "no Graph read without an @mention");
+});
+
+test("B3: a Submit press from someone outside Allowed users is archived and refused like a message", async (t) => {
+    const h = harness();
+    t.after(() => h.close());
+    const stranger = { id: "u-zed", name: "Zed" };
+    await h.run(submit({ id: "g1", sender: stranger, at: at(0), value: { decision: "approve" } }));
+    assert.equal(h.calls.filter((c) => c.route === "agent/call").length, 0, "no agent run");
+    assert.equal(h.sent.length, 0, "a group chat refusal is silent, as for a message");
+    assert.equal(stored(h, KEY, "g1"), "[Card button]\ndecision: approve", "archived, as every message is");
+    await h.run(submit({ id: "p1", sender: stranger, at: at(1), kind: "personal", value: { decision: "approve" } }));
+    assert.equal(h.calls.filter((c) => c.route === "agent/call").length, 0);
+    assert.match(h.sent[0] ?? "", /does not allow you yet/);
+});
+
+test("B4: a Submit press without values says so, and the agent still runs", async (t) => {
+    const h = harness();
+    const press = submit({ id: "p1", sender: AN, at: at(0), kind: "personal", value: {} });
+    withCard(t, h, press);
+    await h.run(press);
+    assert.equal(stored(h, "a:1on1", "p1"), '[Card button on the card "Daily report 2026-12-09"]\n(no values)');
+    assert.equal(h.sent.length, 1);
+});
+
+test("B5: a press on a card the archive does not hold leaves the card name out", async (t) => {
+    const h = harness();
+    const press = submit({ id: "p1", sender: AN, at: at(0), kind: "personal", value: { decision: "approve" }, replyToId: "unknown-card" });
+    withCard(t, h, press);
+    await h.run(press);
+    assert.equal(stored(h, "a:1on1", "p1"), "[Card button]\ndecision: approve");
+});
+
+function execute(options: { sender: { id: string; name: string }; tenantId?: string; name?: string }): Activity {
+    const base = message({ id: "inv-1", sender: options.sender, text: "", at: at(0), mention: false });
+    return {
+        ...base,
+        type: "invoke",
+        name: options.name ?? "adaptiveCard/action",
+        text: undefined,
+        replyToId: "card-1",
+        conversation: { ...base.conversation, tenantId: options.tenantId },
+        value: { action: { type: "Action.Execute", title: "Approve", verb: "approve", data: { x: 1 } } },
+    };
+}
+
+test("B6: an Execute press is acknowledged in the HTTP answer, then runs as a turn", async (t) => {
+    const h = harness();
+    const invoke = execute({ sender: AN });
+    withCard(t, h, invoke);
+    const answer = answerInvoke(h.config, invoke);
+    assert.equal(answer.status, 200);
+    assert.deepEqual(answer.body, { statusCode: 200, type: "application/vnd.microsoft.activity.message", value: "Got it, working on it." });
+    assert.ok(answer.message, "the press is queued");
+    assert.equal(h.calls.length, 0, "answering does not start the turn");
+    await h.run(answer.message);
+    const pressed = '[Card button: "Approve" on the card "Daily report 2026-12-09"]\nx: 1';
+    assert.equal(stored(h, KEY, "inv-1"), pressed);
+    assert.ok(String(h.lastCall("agent/call").message).includes(pressed));
+    assert.equal(h.sent.length, 1);
+});
+
+test("B7: an Execute press from outside Allowed users or another tenant is refused in the answer and not queued", () => {
+    const h = harness();
+    try {
+        for (const invoke of [execute({ sender: { id: "u-zed", name: "Zed" } }), execute({ sender: AN, tenantId: "tenant-2" })]) {
+            const answer = answerInvoke(h.config, invoke);
+            assert.deepEqual(answer.body, { statusCode: 200, type: "application/vnd.microsoft.activity.message", value: "This bot does not allow you yet." });
+            assert.equal(answer.message, undefined);
+        }
+    } finally {
+        h.close();
+    }
+});
+
+test("B8: any other invoke gets an empty 200 and nothing to run", () => {
+    const h = harness();
+    try {
+        assert.deepEqual(answerInvoke(h.config, execute({ sender: AN, name: "task/fetch" })), { status: 200 });
+    } finally {
+        h.close();
+    }
+});
+
+test("B10: a Submit press that also carries text keeps the text, then the button lines", async (t) => {
+    const h = harness();
+    const press = submit({ id: "p1", sender: AN, at: at(0), kind: "personal", text: "my answer", value: { decision: "approve", comment: "ok" } });
+    withCard(t, h, press);
+    await h.run(press);
+    assert.equal(stored(h, "a:1on1", "p1"), `my answer\n${PRESSED}`);
+});
+
+test("a press names a card whose first line is a Markdown heading without its markers", async (t) => {
+    const h = harness();
+    const press = submit({ id: "p1", sender: AN, at: at(0), kind: "personal", value: { decision: "approve" }, replyToId: "card-2" });
+    withCard(t, h, press);
+    h.store.addMessage({ conversation: conversationInfo(press), activityId: "card-2", senderName: BOT.name, fromBot: true, text: "# **Daily __report__**\n[Card: Daily report]" });
+    await h.run(press);
+    assert.equal(stored(h, "a:1on1", "p1"), '[Card button on the card "Daily report"]\ndecision: approve');
+});
+
+test("a press whose text looks like a /command runs as a turn with its values, not as the command", async (t) => {
+    const h = harness();
+    const press = submit({ id: "p1", sender: AN, at: at(0), kind: "personal", text: "/agent foo", value: { decision: "approve" } });
+    withCard(t, h, press);
+    await h.run(press);
+    assert.equal(h.events().filter((e) => e.type === "command").length, 0, "no command ran");
+    assert.ok(String(h.lastCall("agent/call").message).includes("decision: approve"), "the agent gets the values");
+});
+
+// ---- single-use cards (#68) ---------------------------------------------------
+
+const FORM = {
+    type: "AdaptiveCard",
+    version: "1.5",
+    fallbackText: "Leave request",
+    body: [{ type: "TextBlock", text: "Leave request" }, { type: "Input.Text", id: "comment" }],
+    actions: [
+        { type: "Action.Submit", title: "Approve", data: { decision: "approve" } },
+        { type: "Action.Execute", title: "Reject", verb: "reject" },
+        { type: "Action.OpenUrl", title: "Policy", url: "https://example.com" },
+    ],
+};
+
+/** Archives FORM as the bot's card `card-1` (as teams_bot/send does), single-use unless told otherwise. */
+function withForm(t: { after(fn: () => void): void }, h: Harness, conversation: Activity, singleUse = true): void {
+    useRealArchive(t, h, () => []);
+    setDeps({});
+    const info = conversationInfo(conversation);
+    h.store.addMessage({ conversation: info, activityId: "card-1", senderName: BOT.name, fromBot: true, text: cardArchiveText("Leave request", FORM as never), raw: FORM });
+    if (singleUse) h.store.updateState(info.key, (state) => ({ ...state, singleUseCards: { "card-1": {} } }), info.kind);
+}
+
+const agentCalls = (h: Harness) => h.calls.filter((c) => c.route === "agent/call").length;
+const cardMessage = (h: Harness, key: string) => h.store.getMessages([h.store.findByActivity("card-1", key)!])[0];
+
+test("R1: the first press on a single-use card runs the turn and replaces the card in Teams with one without buttons", async (t) => {
+    const h = harness();
+    const press = submit({ id: "g1", sender: BEN, at: at(0), value: { decision: "approve" } });
+    withForm(t, h, press);
+    await h.run(press);
+    assert.equal(agentCalls(h), 1);
+    assert.deepEqual(h.sent, ["ok"]);
+    assert.equal(h.updates.length, 1);
+    const [update] = h.updates;
+    assert.equal(update.activityId, "card-1");
+    assert.equal(update.text, "Leave request");
+    assert.deepEqual(update.card.actions, [{ type: "Action.OpenUrl", title: "Policy", url: "https://example.com" }]);
+    assert.match(String((update.card.body as Array<{ text?: string }>).at(-1)?.text), /^Handled by Ben on \{\{DATE\(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ,SHORT\)\}\} at \{\{TIME\(/);
+    const claim = h.store.getState(KEY).singleUseCards?.["card-1"];
+    assert.equal(claim?.usedBy, "Ben");
+    assert.ok(claim?.usedAt);
+    assert.match(cardMessage(h, KEY).text, /^Leave request\n\[Card: Leave request\nHandled by Ben on \d{4}-\d\d-\d\d at \d\d:\d\d UTC\nPolicy\]$/, "the archive keeps the card as Teams now shows it, time in UTC");
+    assert.equal(cardMessage(h, KEY).editedAt, undefined, "replacing the card is not an edit");
+});
+
+test("R1: a card update Teams refuses is logged, and the turn still runs with the card claimed", async (t) => {
+    const h = harness();
+    h.setUpdateError(new Error("Teams rejected the message activity update: HTTP 400"));
+    const press = submit({ id: "g1", sender: BEN, at: at(0), value: { decision: "approve" } });
+    withForm(t, h, press);
+    await h.run(press);
+    assert.equal(agentCalls(h), 1);
+    assert.equal(h.store.getState(KEY).singleUseCards?.["card-1"]?.usedBy, "Ben");
+    assert.match(cardMessage(h, KEY).text, /Approve/, "the archived card stays as Teams still shows it");
+});
+
+test("R2: a second Submit press on a used card runs no turn and says who used it", async (t) => {
+    const h = harness();
+    const first = submit({ id: "g1", sender: BEN, at: at(0), value: { decision: "approve" } });
+    withForm(t, h, first);
+    await h.run(first);
+    await h.run(submit({ id: "g2", sender: AN, at: at(1), value: { decision: "approve" } }));
+    assert.equal(agentCalls(h), 1);
+    assert.equal(h.sent.length, 2);
+    assert.match(h.sent[1], /^This card was already used by Ben on \d{4}-\d\d-\d\d at \d\d:\d\d UTC\.$/);
+    assert.equal(h.updates.length, 1, "the card is replaced once");
+    assert.ok(stored(h, KEY, "g2"), "the second press is archived too");
+});
+
+test("R2: two presses that arrive together give one turn", async (t) => {
+    const h = harness();
+    const first = submit({ id: "g1", sender: BEN, at: at(0), value: { decision: "approve" } });
+    withForm(t, h, first);
+    await Promise.all([h.run(first), h.run(submit({ id: "g2", sender: AN, at: at(0), value: { decision: "approve" } }))]);
+    assert.equal(agentCalls(h), 1);
+    assert.equal(h.updates.length, 1);
+});
+
+test("R3/R4: an Execute press on a single-use card is acknowledged and runs once; a later one gets the used notice and nothing else", async (t) => {
+    const h = harness();
+    const invoke = execute({ sender: AN });
+    withForm(t, h, invoke);
+    const first = answerInvoke(h.config, invoke);
+    assert.equal((first.body as { value: string }).value, "Got it, working on it.");
+    await h.run(first.message!);
+    assert.equal(agentCalls(h), 1);
+    assert.equal(h.updates.length, 1);
+    const again = answerInvoke(h.config, { ...invoke, id: "inv-2" });
+    assert.deepEqual(again.body, { statusCode: 200, type: "application/vnd.microsoft.activity.message", value: "This card was already used." });
+    assert.ok(again.message, "queued only to be archived");
+    await h.run(again.message);
+    assert.equal(agentCalls(h), 1, "no second turn");
+    assert.equal(h.sent.length, 1, "no extra message: the notice already showed");
+    assert.ok(stored(h, KEY, "inv-2"), "the press is archived");
+});
+
+test("R3: an Execute press that loses the race to a Submit press runs nothing and sends nothing", async (t) => {
+    const h = harness();
+    const invoke = execute({ sender: AN });
+    withForm(t, h, invoke);
+    const answer = answerInvoke(h.config, invoke);
+    await h.run(submit({ id: "g1", sender: BEN, at: at(0), value: { decision: "approve" } }));
+    await h.run(answer.message!);
+    assert.equal(agentCalls(h), 1);
+    assert.deepEqual(h.sent, ["ok"]);
+});
+
+test("R5: a press from someone not allowed is refused and leaves the card unclaimed", async (t) => {
+    const h = harness();
+    const stranger = { id: "u-zed", name: "Zed" };
+    const press = submit({ id: "g1", sender: stranger, at: at(0), value: { decision: "approve" } });
+    withForm(t, h, press);
+    await h.run(press);
+    assert.equal(answerInvoke(h.config, execute({ sender: stranger })).message, undefined);
+    assert.equal(agentCalls(h), 0);
+    assert.deepEqual(h.store.getState(KEY).singleUseCards, { "card-1": {} });
+    assert.equal(h.updates.length, 0);
+    await h.run(submit({ id: "g2", sender: AN, at: at(1), value: { decision: "approve" } }));
+    assert.equal(agentCalls(h), 1, "an allowed person can still use it");
+});
+
+test("R6: every press on an ordinary card runs a turn and the card stays as it is", async (t) => {
+    const h = harness();
+    const first = submit({ id: "g1", sender: BEN, at: at(0), value: { decision: "approve" } });
+    withForm(t, h, first, false);
+    await h.run(first);
+    await h.run(submit({ id: "g2", sender: BEN, at: at(1), value: { decision: "approve" } }));
+    const invoke = execute({ sender: AN });
+    assert.equal((answerInvoke(h.config, invoke).body as { value: string }).value, "Got it, working on it.");
+    assert.equal(agentCalls(h), 2);
+    assert.equal(h.updates.length, 0);
+    assert.equal(h.store.getState(KEY).singleUseCards, undefined);
+});
+
+test("R8: a turn that fails after the claim leaves the card used", async (t) => {
+    const h = harness();
+    const press = submit({ id: "g1", sender: BEN, at: at(0), value: { decision: "approve" } });
+    withForm(t, h, press);
+    h.failNext("agent/call", "boom");
+    await h.run(press).catch(() => undefined);
+    assert.ok(h.store.getState(KEY).singleUseCards?.["card-1"]?.usedAt);
+    await h.run(submit({ id: "g2", sender: BEN, at: at(1), value: { decision: "approve" } }));
+    assert.match(h.sent.at(-1) ?? "", /^This card was already used/);
 });

@@ -1,0 +1,3 @@
+[tickets]
+store = "github"
+repo = "hoangvantuan/enconvo-teams-bot"

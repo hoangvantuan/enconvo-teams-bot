@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
     type Activity,
     applyMentions,
+    cardActionText,
     changeKind,
     changeNote,
     cleanText,
@@ -10,7 +11,9 @@ import {
     conversationInstructions,
     conversationKey,
     conversationKind,
+    executeAsMessage,
     graphMessageToActivity,
+    isCardAction,
     mentionsBot,
     parseCommand,
     pickAgent,
@@ -558,4 +561,57 @@ test("applyMentions ends an inline code span at a blank line, so a stray backtic
     const an = { id: "29:an", name: "An" };
     assert.equal(applyMentions("A stray ` here\n\nThen @An `please`", [an]).text, "A stray ` here\n\nThen <at>An</at> `please`");
     assert.equal(applyMentions("`code\n@An` and @An", [an]).text, "`code\n@An` and <at>An</at>", "a span still crosses a single line break");
+});
+
+test("a card button press reads as the button, the card and one line per value", () => {
+    const press: Activity = { type: "message", value: { decision: "approve", comment: "looks good", msteams: { type: "messageBack" } } };
+    assert.ok(isCardAction(press));
+    assert.equal(
+        cardActionText({ ...press, cardButton: "Approve" }, "Daily report 2026-12-09\n[Card: Daily report]"),
+        '[Card button: "Approve" on the card "Daily report 2026-12-09"]\ndecision: approve\ncomment: looks good',
+    );
+    assert.equal(cardActionText(press), "[Card button]\ndecision: approve\ncomment: looks good", "Action.Submit has no label; an unknown card is left out");
+    assert.equal(cardActionText({ type: "message", value: { count: 3, tags: ["a", "b"], ok: true, none: null } }), '[Card button]\ncount: 3\ntags: ["a","b"]\nok: true\nnone: null');
+    assert.equal(cardActionText({ type: "message", value: {} }, "Form"), '[Card button on the card "Form"]\n(no values)');
+    assert.equal(cardActionText({ type: "message", value: { msteams: {} } }), "[Card button]\n(no values)");
+    const long = "x".repeat(120);
+    assert.equal(cardActionText({ type: "message", value: {} }, long).split("\n")[0], `[Card button on the card "${"x".repeat(79)}…"]`);
+});
+
+test("only a message with a plain-object value is a card button press", () => {
+    assert.ok(!isCardAction({ type: "message", text: "hi" }));
+    assert.ok(!isCardAction({ type: "message", value: "x" }));
+    assert.ok(!isCardAction({ type: "message", value: [1] }));
+    assert.ok(!isCardAction({ type: "message", value: null }));
+    assert.ok(!isCardAction({ type: "invoke", value: { action: {} } }));
+});
+
+test("cleanText puts a press's values after what was typed, and leaves a plain message alone", () => {
+    assert.equal(cleanText({ type: "message", text: "see below", value: { decision: "reject" } }), "see below\n[Card button]\ndecision: reject");
+    assert.equal(cleanText({ type: "message", value: { decision: "reject" } }, "Leave request"), '[Card button on the card "Leave request"]\ndecision: reject');
+    assert.equal(cleanText({ type: "message", text: "hello" }, "ignored"), "hello");
+});
+
+test("an Action.Execute invoke becomes a message with the button's data and title, or verb", () => {
+    const invoke: Activity = {
+        type: "invoke",
+        name: "adaptiveCard/action",
+        id: "inv-1",
+        replyToId: "card-1",
+        value: { action: { type: "Action.Execute", title: "Approve", verb: "approve", data: { x: 1 } } },
+        from: { id: "u" },
+        conversation: { id: "c" },
+    };
+    const asMessage = executeAsMessage(invoke)!;
+    assert.equal(asMessage.type, "message");
+    assert.equal(asMessage.name, undefined);
+    assert.equal(asMessage.id, "inv-1");
+    assert.equal(asMessage.replyToId, "card-1");
+    assert.deepEqual(asMessage.value, { x: 1 });
+    assert.equal(cleanText(asMessage), '[Card button: "Approve"]\nx: 1');
+    const byVerb = executeAsMessage({ ...invoke, value: { action: { verb: "approve" } } })!;
+    assert.equal(cleanText(byVerb), '[Card button: "approve"]\n(no values)');
+    assert.deepEqual(executeAsMessage({ ...invoke, value: { action: { data: "plain" } } })!.value, { data: "plain" });
+    assert.equal(executeAsMessage({ ...invoke, name: "task/fetch" }), undefined);
+    assert.equal(executeAsMessage({ type: "message", value: {} }), undefined);
 });

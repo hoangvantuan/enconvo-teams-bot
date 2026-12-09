@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createChannelThread, MAX_RETRY_WAIT_MS, mayDownload, needsBotToken, PAGE_DELAY_MS, readChatMessages, readThreadMessages, sendText } from "../src/lib/connector.ts";
+import { createChannelThread, MAX_RETRY_WAIT_MS, mayDownload, needsBotToken, PAGE_DELAY_MS, readChatMessages, readThreadMessages, sendCard, sendText, updateCard } from "../src/lib/connector.ts";
 
 const credentials = { appId: "app", appPassword: "secret", tenantId: "tenant" };
 const message = (minute: number) => ({ id: String(minute), createdDateTime: `2026-12-03T10:${String(minute).padStart(2, "0")}:00.5Z` });
@@ -276,6 +276,7 @@ test("sendText posts @full names of members as Teams mentions", async () => {
     assert.equal(calls[0].url, "https://smba.trafficmanager.net/emea/v3/conversations/19%3Ag%40thread.v2/pagedmembers?pageSize=500");
     assert.equal(calls[1].url, "https://smba.trafficmanager.net/emea/v3/conversations/19%3Ag%40thread.v2/pagedmembers?pageSize=500&continuationToken=next%2Fpage%2B1");
     assert.equal(calls[2].body?.text, "<at>Lê Thị Mỹ Kim</at> <at>Nguyễn Văn Thanh</at> xác nhận");
+    assert.equal(calls[2].body?.textFormat, "extendedmarkdown");
     assert.deepEqual(calls[2].body?.entities, [
         { type: "mention", text: "<at>Lê Thị Mỹ Kim</at>", mentioned: { id: "29:kim", name: "Lê Thị Mỹ Kim" } },
         { type: "mention", text: "<at>Nguyễn Văn Thanh</at>", mentioned: { id: "29:thanh", name: "Nguyễn Văn Thanh" } },
@@ -293,14 +294,14 @@ test("sendText does not read the members when the text has no @", async () => {
     const calls = fakeConnector({ members });
     await sendText(credentials, group, "Plain reply");
     assert.deepEqual(calls.map((c) => c.method), ["POST"]);
-    assert.deepEqual(calls[0].body, { type: "message", text: "Plain reply", textFormat: "markdown" });
+    assert.deepEqual(calls[0].body, { type: "message", text: "Plain reply", textFormat: "extendedmarkdown" });
 });
 
 test("sendText posts plain text when the members cannot be read", async () => {
     const calls = fakeConnector({ members: () => new Response("no", { status: 500 }) });
     const ids = await sendText(credentials, group, "Hi @Lê Thị Mỹ Kim");
     assert.deepEqual(ids, ["m1"]);
-    assert.deepEqual(calls[1].body, { type: "message", text: "Hi @Lê Thị Mỹ Kim", textFormat: "markdown" });
+    assert.deepEqual(calls[1].body, { type: "message", text: "Hi @Lê Thị Mỹ Kim", textFormat: "extendedmarkdown" });
 });
 
 test("sendText posts a message again without mentions when Teams rejects them", async () => {
@@ -309,7 +310,8 @@ test("sendText posts a message again without mentions when Teams rejects them", 
     assert.deepEqual(ids, ["m2"]);
     assert.deepEqual(calls.map((c) => c.method), ["GET", "GET", "POST", "POST"]);
     assert.equal(calls[2].body?.entities?.length, 1);
-    assert.deepEqual(calls[3].body, { type: "message", text: "Hi @Lê Thị Mỹ Kim", textFormat: "markdown" });
+    assert.equal(calls[2].body?.textFormat, "extendedmarkdown");
+    assert.deepEqual(calls[3].body, { type: "message", text: "Hi @Lê Thị Mỹ Kim", textFormat: "extendedmarkdown" });
 });
 
 test("sendText does not post twice when Teams fails a message for another reason than a bad request", async () => {
@@ -331,7 +333,7 @@ test("createChannelThread creates a top-level post in the channel and answers th
     assert.equal(calls[0].url, "https://smba.trafficmanager.net/emea/v3/conversations");
     assert.equal(calls[0].body?.isGroup, true);
     assert.deepEqual(calls[0].body?.channelData, { channel: { id: "19:c@thread.tacv2" } });
-    assert.deepEqual(calls[0].body?.activity, { type: "message", text: "Daily report", textFormat: "markdown" });
+    assert.deepEqual(calls[0].body?.activity, { type: "message", text: "Daily report", textFormat: "extendedmarkdown" });
 });
 
 test("createChannelThread builds the key from the activity id when Teams answers a bare channel id", async () => {
@@ -349,6 +351,8 @@ test("createChannelThread posts the rest of a long text into the new thread, wit
     assert.equal(calls[0].url, "https://smba.trafficmanager.net/emea/v3/conversations/19%3Ac%40thread.tacv2/pagedmembers?pageSize=500");
     assert.equal(calls[2].url, "https://smba.trafficmanager.net/emea/v3/conversations");
     assert.equal(calls[2].body?.activity?.entities?.length, 1);
+    assert.equal(calls[2].body?.activity?.textFormat, "extendedmarkdown");
+    assert.equal(calls[3].body?.textFormat, "extendedmarkdown");
     assert.equal(calls[3].url, "https://smba.trafficmanager.net/emea/v3/conversations/19%3Ac%40thread.tacv2%3Bmessageid%3D1734/activities");
     assert.equal(calls[3].body?.entities?.length, 1);
 });
@@ -357,7 +361,7 @@ test("createChannelThread creates the post again without mentions when Teams rej
     const calls = fakeConnector({ members, posts: [() => new Response("bad mention", { status: 400 }), created()] });
     const thread = await createChannelThread(credentials, channel, "Hi @Lê Thị Mỹ Kim");
     assert.deepEqual(thread.activityIds, ["1734"]);
-    assert.deepEqual(calls[3].body?.activity, { type: "message", text: "Hi @Lê Thị Mỹ Kim", textFormat: "markdown" });
+    assert.deepEqual(calls[3].body?.activity, { type: "message", text: "Hi @Lê Thị Mỹ Kim", textFormat: "extendedmarkdown" });
 });
 
 test("createChannelThread fails when Teams refuses the post or answers no id", async () => {
@@ -376,4 +380,66 @@ test("createChannelThread tells the new thread and what was posted when a later 
     );
     assert.match(error.message, /HTTP 503/);
     assert.deepEqual(error.createdThread, { conversationId: "19:c@thread.tacv2;messageid=1734", activityIds: ["1734"], postedText: "a".repeat(15000) });
+});
+
+const card = { type: "AdaptiveCard" as const, version: "1.5", fallbackText: "Report for @Lê Thị Mỹ Kim", body: [{ type: "TextBlock", text: "Hi @Lê Thị Mỹ Kim" }] };
+const cardActivityBody = {
+    type: "message",
+    summary: "Report for @Lê Thị Mỹ Kim",
+    attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", content: card }],
+};
+
+test("sendCard posts one card activity with the text as summary, and no mentions or members read", async () => {
+    const calls = fakeConnector({ members });
+    const ids = await sendCard(credentials, group, "Report for @Lê Thị Mỹ Kim", card as never);
+    assert.deepEqual(ids, ["m1"]);
+    assert.deepEqual(calls.map((c) => c.method), ["POST"]);
+    assert.equal(calls[0].url, "https://smba.trafficmanager.net/emea/v3/conversations/19%3Ag%40thread.v2/activities");
+    assert.deepEqual(calls[0].body, cardActivityBody);
+});
+
+test("sendCard never splits a long card and posts no text after a refusal", async () => {
+    const big = { ...card, body: [{ type: "TextBlock", text: "a".repeat(30000) }] };
+    const calls = fakeConnector();
+    await sendCard(credentials, group, "Report", big as never);
+    assert.equal(calls.length, 1);
+    const refused = fakeConnector({ posts: [() => new Response("too big", { status: 413 })] });
+    await assert.rejects(sendCard(credentials, group, "Report", card as never), /HTTP 413/);
+    assert.equal(refused.length, 1, "no retry, no text fallback");
+});
+
+test("createChannelThread with a card creates the post with that one card activity", async () => {
+    const calls = fakeConnector({ members, posts: [created()] });
+    const thread = await createChannelThread(credentials, channel, "Report for @Lê Thị Mỹ Kim", card as never);
+    assert.deepEqual(thread, { conversationId: "19:c@thread.tacv2;messageid=1734", activityIds: ["1734"] });
+    assert.deepEqual(calls.map((c) => c.method), ["POST"]);
+    assert.equal(calls[0].url, "https://smba.trafficmanager.net/emea/v3/conversations");
+    assert.equal(calls[0].body?.isGroup, true);
+    assert.deepEqual(calls[0].body?.channelData, { channel: { id: "19:c@thread.tacv2" } });
+    assert.deepEqual(calls[0].body?.activity, cardActivityBody);
+});
+
+test("createChannelThread with a card builds the key from the activity id and fails on a refusal", async () => {
+    fakeConnector({ posts: [created("19:c@thread.tacv2", "1736")] });
+    assert.equal((await createChannelThread(credentials, channel, "Report", card as never)).conversationId, "19:c@thread.tacv2;messageid=1736");
+    const calls = fakeConnector({ posts: [() => new Response("bad card", { status: 400 })] });
+    await assert.rejects(createChannelThread(credentials, channel, "Report", card as never), /HTTP 400/);
+    assert.equal(calls.length, 1, "a refused card is not posted again as text");
+});
+
+test("updateCard replaces the card activity in place, and a refusal throws with the status", async () => {
+    const card = { type: "AdaptiveCard", version: "1.5", body: [{ type: "TextBlock", text: "Handled" }] } as never;
+    const calls = fakeConnector();
+    await updateCard(credentials, group, "1733", "Leave request", card);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].method, "PUT");
+    assert.equal(calls[0].url, "https://smba.trafficmanager.net/emea/v3/conversations/19%3Ag%40thread.v2/activities/1733");
+    assert.deepEqual(calls[0].body, {
+        type: "message",
+        summary: "Leave request",
+        attachments: [{ contentType: "application/vnd.microsoft.card.adaptive", content: card }],
+        id: "1733",
+    });
+    fakeConnector({ posts: [() => new Response("bad", { status: 400 })] });
+    await assert.rejects(updateCard(credentials, group, "1733", "Leave request", card), (error: Error & { status?: number }) => /update: HTTP 400/.test(error.message) && error.status === 400);
 });
