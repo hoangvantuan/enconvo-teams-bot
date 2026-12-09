@@ -59,12 +59,135 @@ text and files here too.
     show two paragraphs with no gap even when a blank line separates them (seen live, #58), while a
     list keeps a visible gap. To @mention someone, write `@` and their full display name exactly as Teams shows it
     (`@Lê Thị Mỹ Kim`); a member of the conversation is then notified. Other names stay plain text.
+  - `card` (optional): an Adaptive Card JSON object to post instead of the Markdown, for layout Markdown
+    cannot give (facts, columns, tables, inputs, buttons); see [Send a card](#send-a-card). Works with and
+    without `new_thread`. `text` is still required: it becomes the notification preview and the card's
+    `fallbackText` (when the card has none), and is not shown as a separate message.
   - Answers `{"sent": true, "conversation", "message_id", "activity_ids"}`; the message is archived as the
     bot's and shows in `teams_bot/history`. When it refuses (no, unknown or ambiguous conversation, a
-    channel named without a thread key, no address yet, empty text) it answers `sent: false` with a
-    `note` and posts nothing. When Teams or the bot's settings fail it, it answers `sent: false` with an
+    channel named without a thread key, no address yet, empty text, a card that fails the checks) it
+    answers `sent: false` with a `note` and posts nothing. When Teams or the bot's settings fail it, it answers `sent: false` with an
     `error`. If a new thread was created but a later part of a long text failed, it answers `sent: true`
     with the new thread's key and a `note`: send the rest to that key, not as another new thread.
+
+## Send a card
+
+Pass the card as `card` in the body of `teams_bot/send`, with a short `text` that says what it is:
+`{"conversation": "a:1xyz", "text": "Daily cost report 2026-12-09", "card": {…}}`. The card goes as one
+message and is never split. The route checks, and refuses with a `note` naming the problem:
+
+- `card` is a JSON object with `"type": "AdaptiveCard"`;
+- `version`, when given, is a string up to `"1.6"` (Teams renders no newer); left out, it is set to `"1.5"`;
+- `body`, when given, is an array;
+- the card is at most 80 KB (counted as 2 bytes per character); shorten it or send several cards;
+- no `${…}` is left from a template: fill in the values yourself.
+
+If Teams refuses the card anyway, the answer is `sent: false` with Teams' `error`: fix the card and send
+again. Nothing falls back to text. The archive keeps `text` plus the card's words as `[Card: …]`, so
+`teams_bot/history` finds them.
+
+Card text supports only **bold**, _italic_, lists and `[links](https://…)`: no headings, tables, images
+or code in Markdown; use the elements below instead. `@mentions` are not turned into real mentions in a
+card. Button presses: `Action.OpenUrl`, `Action.ShowCard` and `Action.ToggleVisibility` work.
+`Action.Submit` and `Action.Execute` presses are not handled yet (support comes in a later version):
+the inputs do not reach an agent as an answer, so do not rely on `Action.Submit` or `Action.Execute` for now.
+
+Recipes (each passes the route's checks; copy one and change the content):
+
+Report with facts:
+
+```json
+{
+  "type": "AdaptiveCard",
+  "version": "1.5",
+  "body": [
+    { "type": "TextBlock", "text": "Daily cost report 2026-12-09", "size": "Large", "weight": "Bolder", "wrap": true },
+    { "type": "TextBlock", "text": "Spend is **12% under** budget.", "wrap": true },
+    {
+      "type": "FactSet",
+      "facts": [
+        { "title": "Spend", "value": "$1,240" },
+        { "title": "Budget", "value": "$1,410" },
+        { "title": "Top service", "value": "Compute ($620)" }
+      ]
+    }
+  ]
+}
+```
+
+Table (keep it to 3 or 4 columns; the first row is the header):
+
+```json
+{
+  "type": "AdaptiveCard",
+  "version": "1.5",
+  "body": [
+    { "type": "TextBlock", "text": "Open tickets by owner", "weight": "Bolder", "wrap": true },
+    {
+      "type": "Table",
+      "firstRowAsHeader": true,
+      "showGridLines": true,
+      "columns": [{ "width": 2 }, { "width": 1 }, { "width": 1 }],
+      "rows": [
+        { "type": "TableRow", "cells": [
+          { "type": "TableCell", "items": [{ "type": "TextBlock", "text": "Owner", "weight": "Bolder" }] },
+          { "type": "TableCell", "items": [{ "type": "TextBlock", "text": "Open", "weight": "Bolder" }] },
+          { "type": "TableCell", "items": [{ "type": "TextBlock", "text": "Overdue", "weight": "Bolder" }] }
+        ] },
+        { "type": "TableRow", "cells": [
+          { "type": "TableCell", "items": [{ "type": "TextBlock", "text": "An" }] },
+          { "type": "TableCell", "items": [{ "type": "TextBlock", "text": "4" }] },
+          { "type": "TableCell", "items": [{ "type": "TextBlock", "text": "1" }] }
+        ] }
+      ]
+    }
+  ]
+}
+```
+
+List with links:
+
+```json
+{
+  "type": "AdaptiveCard",
+  "version": "1.5",
+  "body": [
+    { "type": "TextBlock", "text": "Reading list for this week", "weight": "Bolder", "wrap": true },
+    { "type": "TextBlock", "text": "- [Release notes 1.8](https://example.com/notes)\n- [Design review](https://example.com/review)", "wrap": true }
+  ],
+  "actions": [
+    { "type": "Action.OpenUrl", "title": "Open the board", "url": "https://example.com/board" }
+  ]
+}
+```
+
+Form with inputs and a Submit button (the card shows, but presses are not handled yet, so do not rely on
+the answer for now; see above):
+
+```json
+{
+  "type": "AdaptiveCard",
+  "version": "1.5",
+  "body": [
+    { "type": "TextBlock", "text": "Standup check-in", "weight": "Bolder", "wrap": true },
+    { "type": "Input.Text", "id": "done", "label": "What did you finish?", "isMultiline": true },
+    {
+      "type": "Input.ChoiceSet",
+      "id": "mood",
+      "label": "How is it going?",
+      "value": "ok",
+      "choices": [
+        { "title": "Good", "value": "good" },
+        { "title": "OK", "value": "ok" },
+        { "title": "Blocked", "value": "blocked" }
+      ]
+    }
+  ],
+  "actions": [
+    { "type": "Action.Submit", "title": "Send", "data": { "form": "standup" } }
+  ]
+}
+```
 
 ## How to use it
 
