@@ -49,8 +49,10 @@ text and files here too.
     later to post into that thread. Refused for 1:1 and group chats, and for a channel where the bot has
     not received a message yet. A bot's post cannot have a Teams subject line; for a title, start the
     text with a bold level-1 heading (`# **Daily cost report 2026-12-09**`), which Teams shows large.
-  - `text` (**required**): the message, as Markdown. Long text is split into several messages. To
-    @mention someone, write `@` and their full display name exactly as Teams shows it
+    A plain first line does not work as a title: it runs into the body (see `text`).
+  - `text` (**required**): the message, as Markdown. Long text is split into several messages. Teams may
+    show two paragraphs with no gap even when a blank line separates them (seen live, #58), while a
+    list keeps a visible gap. To @mention someone, write `@` and their full display name exactly as Teams shows it
     (`@Lê Thị Mỹ Kim`); a member of the conversation is then notified. Other names stay plain text.
   - Answers `{"sent": true, "conversation", "message_id", "activity_ids"}`; the message is archived as the
     bot's and shows in `teams_bot/history`. When it refuses (no, unknown or ambiguous conversation, a
