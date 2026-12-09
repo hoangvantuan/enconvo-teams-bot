@@ -54,7 +54,7 @@ text and files here too.
   - `text` (**required**): the message, as Markdown. Teams renders it as Extended Markdown: tables, fenced
     code blocks (with a language for highlighting), images (`![alt](https://…)`), task lists and math
     (`$…$`, `$$…$$`) work; HTML does not. Outside code, write a literal dollar sign as `\$`, or text
-    between two `$` becomes math. Seen live on 2026-12-09 (Teams desktop): tables, highlighted code,
+    between two `$` becomes math. Seen live on 2026-12-09 (Teams desktop, web, mobile): tables, highlighted code,
     task lists, math, `\$` and @mentions all render. Long text is split into several messages. Teams may
     show two paragraphs with no gap even when a blank line separates them (seen live, #58), while a
     list keeps a visible gap. To @mention someone, write `@` and their full display name exactly as Teams shows it
