@@ -37,18 +37,19 @@ Teams ──HTTPS──▶ Public address (Cloudflare Tunnel, reverse proxy, rev
 
 ## Quick start
 
-You need: Enconvo (macOS) or Enconvo Server (Linux), Node.js 20 or later, and an Azure Bot. No Azure Bot yet? Follow [docs/azure-setup.md](docs/azure-setup.md).
+You need: Enconvo (macOS) or Enconvo Server (Linux) and an Azure Bot. No Azure Bot yet? Follow [docs/azure-setup.md](docs/azure-setup.md).
 
-1. Install the plugin from source:
+1. Install the plugin from GitHub:
 
    ```sh
-   git clone https://github.com/hoangvantuan/enconvo-teams-bot.git
-   cd enconvo-teams-bot
-   npm install
-   npm run build        # builds and installs into the Enconvo running on this machine
+   enconvo plugin install hoangvantuan/enconvo-teams-bot@release
    ```
 
-   Or download `teams_bot-<version>.zip` from Releases and run `enconvo plugin install teams_bot-<version>.zip`.
+   Branch `release` holds the built plugin of the newest release, so this needs no Node.js or build. Keep `@release`: other branches hold source code, which Enconvo cannot build on its own. To build from source instead (Node.js 20 or later), see [docs/development.md](docs/development.md).
+
+   To update later: `enconvo plugin update teams_bot`, then run **Start Teams Bot** so the bot runs the new code.
+
+   Installed it another way before (built from source, or from a release `.zip`)? Enconvo refuses to install over it, and updates follow only a GitHub install. Switch once: write down the plugin's settings, run `enconvo plugin uninstall teams_bot` (this deletes the settings; the message archive stays), install as above, then fill in the settings again.
 
 2. Open Enconvo, find the **Start Teams Bot** command and open its Settings. Fill in:
    - **App ID**, **App Secret**, **Tenant ID**: from the Azure Bot.
