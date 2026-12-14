@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.1 — 2026-12-14
+
+- **Install and update from GitHub:** each release also puts the built plugin on branch `release`, so a machine installs it with `enconvo plugin install hoangvantuan/enconvo-teams-bot@release` (no Node.js, no build) and updates with `enconvo plugin update teams_bot`, then **Start Teams Bot**. A machine installed from source or a `.zip` switches once: Enconvo refuses to install over it, and `enconvo plugin uninstall teams_bot` deletes the plugin's settings (the archive stays), so write them down first. See the README's Quick start (#75).
+- Long messages are no longer split inside a fenced code block or a table: a part either ends before the block, or closes the fence and reopens it with the same language in the next part, or repeats the table's header rows (#62).
+
 ## 1.8.0 — 2026-12-09
 
 - **Agents can send Adaptive Cards:** `teams_bot/send` takes an optional `card` (an Adaptive Card JSON object, schema up to 1.6, at most 80 KB), with or without `new_thread`. `text` stays required and becomes the notification preview and the card's `fallbackText`. A card that fails the checks (not an object, wrong `type`, version over 1.6, too large, a `${…}` template left in) or that Teams refuses is not sent: the route answers `sent: false` with a `note` or an `error`, and never falls back to text. The archive keeps the text, the card's words as `[Card: …]` and the card itself. `SKILL.md` has recipes for a fact report, a table, a link list and a form (#57).
