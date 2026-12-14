@@ -31,7 +31,7 @@ test/                Tests: teams, store, backfill, flow (runs the real handleMe
 teams-app/           Teams app package template (manifest and icons)
 scripts/make-teams-app.mjs  Builds the Teams app package (.zip)
 skills/teams_bot/    Skill that tells agents how to use the archive
-.github/workflows/release.yml  CI: builds and releases on every commit to main, and updates branch release
+.github/workflows/release.yml  CI: builds and releases on every commit to main, and updates branch dist
 ```
 
 Each Enconvo command and route runs in its own Worker. The HTTP listener must live long, so it runs inside Enconvo's Local API server process. Its state is kept on `globalThis`, so the routes (`start`, `stop`, `status`) see the same listener although each route is bundled separately.
@@ -111,9 +111,9 @@ GitHub Actions (`.github/workflows/release.yml`) releases automatically whenever
 1. Runs `npm ci`, `npm run typecheck`, `npm test`.
 2. Builds with a separate `HOME` on the CI machine, then `npm run validate`.
 3. Zips the build into `teams_bot-<version>.zip` and attaches it to the run (*Artifacts*).
-4. If release `v<version>` does not exist yet: commits the built plugin (the files of the zip) to branch `release` as `teams_bot <version>`, then creates the tag and the release with the zip, with notes taken from the `## <version>` section of `CHANGELOG.md`. If it exists: only builds.
+4. If release `v<version>` does not exist yet: commits the built plugin (the files of the zip) to branch `dist` as `teams_bot <version>`, then creates the tag and the release with the zip, with notes taken from the `## <version>` section of `CHANGELOG.md`. If it exists: only builds.
 
-Branch `release` is what machines install from: `enconvo plugin install hoangvantuan/enconvo-teams-bot@release`. Enconvo installs a ref that holds a built plugin as it is, but it builds a ref that holds source code without `npm install`, so installing `@main` or `@develop` fails with "tsup is not installed" and leaves the plugin with no code. `enconvo plugin update teams_bot` sees a new version when branch `release` has a newer commit than the one installed. Never commit to `release` by hand.
+Branch `dist` is what machines install from: `enconvo plugin install hoangvantuan/enconvo-teams-bot@dist`. Enconvo installs a ref that holds a built plugin as it is, but it builds a ref that holds source code without `npm install`, so installing `@main` or `@develop` fails with "tsup is not installed" and leaves the plugin with no code. `enconvo plugin update teams_bot` sees a new version when branch `dist` has a newer commit than the one installed. Never commit to `dist` by hand. It is not called `release`: git refuses a branch `release` next to the `release/<version>` branches the release PRs use.
 
 To ship a new version:
 
@@ -122,4 +122,4 @@ To ship a new version:
 3. Update a running machine: `enconvo plugin update teams_bot`, then **Start Teams Bot** (or call route `teams_bot/start`). A machine that was installed another way (built here, or from a zip) switches once as the README's Quick start says: Enconvo refuses to install over a plugin from another source, and `enconvo plugin uninstall teams_bot` deletes its settings (the archive in `~/.config/enconvo/teams_bot/` stays).
 4. If the Teams app package must change (permissions, name, icons): build a new package and upload it as an **Update** ([azure-setup.md §5](azure-setup.md#5-install-the-bot-in-teams)). Never commit the package `.zip`.
 
-The workflow can be rerun by hand from the **Actions** tab (*Run workflow*, on `main`: a run on another branch that would release fails, so branch `release` only gets builds of `main`). A local build still works: `npm run build`, then `cd ~/.config/enconvo/extension && zip -qr teams_bot-<version>.zip teams_bot`.
+The workflow can be rerun by hand from the **Actions** tab (*Run workflow*, on `main`: a run on another branch that would release fails, so branch `dist` only gets builds of `main`). A local build still works: `npm run build`, then `cd ~/.config/enconvo/extension && zip -qr teams_bot-<version>.zip teams_bot`.
