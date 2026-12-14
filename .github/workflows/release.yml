@@ -1,5 +1,6 @@
 # Builds the plugin on every push to main (direct commit or merged PR).
-# A new version in package.json gets a GitHub release v<version> with teams_bot-<version>.zip;
+# A new version in package.json gets a GitHub release v<version> with teams_bot-<version>.zip
+# and the built plugin committed to branch `release` (what `enconvo plugin install/update` reads);
 # a push that keeps the version only uploads the zip as a workflow artifact.
 name: Build and release
 
@@ -69,4 +70,34 @@ jobs:
             found { print }
           ' CHANGELOG.md > notes.md
           [ -s notes.md ] || echo "Enconvo Teams Bot $VERSION" > notes.md
+
+          # Branch `release` holds the built plugin (the files of the zip), so machines install it with
+          # `enconvo plugin install hoangvantuan/enconvo-teams-bot@release` (no build, no npm) and update
+          # with `enconvo plugin update teams_bot`, which compares the branch's newest commit.
+          # Pushed before the release is created and committed only when files changed, so a rerun finishes the job.
+          # Only main feeds it: a manual run on another branch must not change what machines update to.
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Releasing from $GITHUB_REF: run this workflow on main, so branch release gets the same build." >&2
+            exit 1
+          fi
+          built="$RUNNER_TEMP/home/.config/enconvo/extension/teams_bot"
+          rel="$RUNNER_TEMP/release-branch"
+          if git ls-remote --exit-code --heads origin release >/dev/null; then
+            git fetch --depth 1 origin release
+            git worktree add -B release "$rel" FETCH_HEAD
+          else
+            status=$?
+            [ "$status" -eq 2 ] || exit "$status" # 2: no such branch yet; anything else: GitHub could not be read
+            git worktree add --detach "$rel"
+            git -C "$rel" checkout --orphan release
+          fi
+          find "$rel" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -R "$built/." "$rel/"
+          git -C "$rel" add -A
+          if ! git -C "$rel" diff --cached --quiet; then
+            git -C "$rel" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "teams_bot $VERSION" -m "Built from $GITHUB_SHA"
+          fi
+          git -C "$rel" push origin release
+
           gh release create "$tag" "$ZIP" --target "$GITHUB_SHA" --title "Enconvo Teams Bot $VERSION" --notes-file notes.md

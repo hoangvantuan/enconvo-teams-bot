@@ -695,16 +695,98 @@ export function applyMentions(text: string, members: ChannelAccount[]): { text: 
     return { text: out + text.slice(i), entities };
 }
 
-/** Splits a long reply into messages Teams accepts (about 28 KB each). */
+/** A fenced code block or a table, which a split part must not start inside. */
+interface MarkdownBlock {
+    kind: "fence" | "table";
+    /** Where the block's first line starts. */
+    start: number;
+    /** The newline after its opening fence line, or after a table's delimiter row: a cut at or before it leaves an empty block. */
+    headerEnd: number;
+    /** What ends the block early at the end of one part, and what reopens it at the start of the next. */
+    suffix: string;
+    prefix: string;
+}
+
+/** A fence line, indented as in a list item or quoted: the lead, the marker, the info string (no backticks after ```). */
+const FENCE_OPEN = /^([\s>]*)(`{3,}(?=[^`]*$)|~{3,})/;
+const TABLE_DELIMITER = /^[\s|:-]+$/;
+
+/** For each newline in `text`, the block that runs across it, if any. */
+function blocksAcrossNewlines(text: string): Map<number, MarkdownBlock> {
+    const lines = text.split("\n");
+    const starts: number[] = [];
+    let pos = 0;
+    for (const line of lines) {
+        starts.push(pos);
+        pos += line.length + 1;
+    }
+    const across = new Map<number, MarkdownBlock>();
+    let i = 0;
+    while (i < lines.length) {
+        const open = FENCE_OPEN.exec(lines[i]);
+        const delimiter = lines[i + 1];
+        let last = i;
+        let block: MarkdownBlock | undefined;
+        if (open) {
+            const [, lead, marker] = open;
+            const close = new RegExp(`^[\\s>]*${marker[0]}{${marker.length},}\\s*$`);
+            last = i + 1;
+            while (last < lines.length && !close.test(lines[last])) last++;
+            last = Math.min(last, lines.length - 1); // an unclosed fence runs to the end
+            block = { kind: "fence", start: starts[i], headerEnd: starts[i] + lines[i].length, suffix: `\n${lead}${marker}`, prefix: `${lines[i]}\n` };
+        } else if (lines[i].includes("|") && delimiter?.includes("|") && delimiter.includes("-") && TABLE_DELIMITER.test(delimiter)) {
+            last = i + 1;
+            while (last + 1 < lines.length && lines[last + 1].includes("|") && lines[last + 1].trim()) last++;
+            block = { kind: "table", start: starts[i], headerEnd: starts[i + 1] + delimiter.length, suffix: "", prefix: `${lines[i]}\n${delimiter}\n` };
+        }
+        if (block) for (let l = i; l < last; l++) across.set(starts[l + 1] - 1, block);
+        i = last + 1;
+    }
+    return across;
+}
+
+/**
+ * Splits a long reply into messages Teams accepts (about 28 KB each), at a line break where it can. A part
+ * never starts inside a fenced code block or a table: the cut moves before the block when that leaves the
+ * part at least half full; otherwise the fence is closed and reopened (with its info string), or the table's
+ * header and delimiter rows are repeated in the next part.
+ */
 export function splitMessage(text: string, limit = 20000): string[] {
     if (text.length <= limit) return [text];
     const parts: string[] = [];
     let rest = text;
     while (rest.length > limit) {
-        let cut = rest.lastIndexOf("\n", limit);
-        if (cut < limit / 2) cut = limit;
-        parts.push(rest.slice(0, cut));
-        rest = rest.slice(cut).replace(/^\n/, "");
+        const across = blocksAcrossNewlines(rest);
+        let cut = -1;
+        let carry: MarkdownBlock | undefined;
+        for (let c = rest.lastIndexOf("\n", limit); c >= limit / 2; c = rest.lastIndexOf("\n", c - 1)) {
+            const block = across.get(c);
+            if (!block) {
+                cut = c;
+                break;
+            }
+            if (block.start - 1 >= limit / 2) {
+                cut = block.start - 1;
+                break;
+            }
+            // Carry the block over only when what it adds is small, so every part still moves the text on.
+            if (c <= block.headerEnd || c + block.suffix.length > limit || block.prefix.length > limit / 4) continue;
+            cut = c;
+            carry = block;
+            break;
+        }
+        if (cut < 0) {
+            // No line break to cut at: cut inside the line, closing and reopening a fence around the cut.
+            const line = rest.lastIndexOf("\n", limit);
+            const fence = line >= 0 ? across.get(line) : undefined;
+            carry = fence?.kind === "fence" && fence.prefix.length <= limit / 4 ? fence : undefined;
+            cut = limit - (carry?.suffix.length ?? 0);
+            parts.push(rest.slice(0, cut) + (carry?.suffix ?? ""));
+            rest = (carry?.prefix ?? "") + rest.slice(cut);
+            continue;
+        }
+        parts.push(rest.slice(0, cut) + (carry?.suffix ?? ""));
+        rest = (carry?.prefix ?? "") + rest.slice(cut + 1);
     }
     if (rest) parts.push(rest);
     return parts;
