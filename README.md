@@ -42,10 +42,10 @@ You need: Enconvo (macOS) or Enconvo Server (Linux) and an Azure Bot. No Azure B
 1. Install the plugin from GitHub:
 
    ```sh
-   enconvo plugin install hoangvantuan/enconvo-teams-bot@release
+   enconvo plugin install hoangvantuan/enconvo-teams-bot@dist
    ```
 
-   Branch `release` holds the built plugin of the newest release, so this needs no Node.js or build. Keep `@release`: other branches hold source code, which Enconvo cannot build on its own. To build from source instead (Node.js 20 or later), see [docs/development.md](docs/development.md).
+   Branch `dist` holds the built plugin of the newest release, so this needs no Node.js or build. Keep `@dist`: other branches hold source code, which Enconvo cannot build on its own. To build from source instead (Node.js 20 or later), see [docs/development.md](docs/development.md).
 
    To update later: `enconvo plugin update teams_bot`, then run **Start Teams Bot** so the bot runs the new code.
 

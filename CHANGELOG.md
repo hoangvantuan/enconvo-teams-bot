@@ -2,7 +2,7 @@
 
 ## 1.8.1 — 2026-12-14
 
-- **Install and update from GitHub:** each release also puts the built plugin on branch `release`, so a machine installs it with `enconvo plugin install hoangvantuan/enconvo-teams-bot@release` (no Node.js, no build) and updates with `enconvo plugin update teams_bot`, then **Start Teams Bot**. A machine installed from source or a `.zip` switches once: Enconvo refuses to install over it, and `enconvo plugin uninstall teams_bot` deletes the plugin's settings (the archive stays), so write them down first. See the README's Quick start (#75).
+- **Install and update from GitHub:** each release also puts the built plugin on branch `dist`, so a machine installs it with `enconvo plugin install hoangvantuan/enconvo-teams-bot@dist` (no Node.js, no build) and updates with `enconvo plugin update teams_bot`, then **Start Teams Bot**. A machine installed from source or a `.zip` switches once: Enconvo refuses to install over it, and `enconvo plugin uninstall teams_bot` deletes the plugin's settings (the archive stays), so write them down first. See the README's Quick start (#75).
 - Long messages are no longer split inside a fenced code block or a table: a part either ends before the block, or closes the fence and reopens it with the same language in the next part, or repeats the table's header rows (#62).
 
 ## 1.8.0 — 2026-12-09
